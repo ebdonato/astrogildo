@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { WebSearchProvider } from '../providers/WebSearchProvider';
 import {
   ArtifactCreateInputSchema,
   ArtifactSchema,
@@ -51,6 +52,7 @@ export interface ToolDefinition {
 export interface ToolRouterOptions {
   artifactStore: ArtifactStore;
   notesRecordsStore: NotesRecordsStore;
+  webSearchProvider?: WebSearchProvider;
   onWorkingStateChange?: (working: boolean) => void;
 }
 
@@ -121,6 +123,13 @@ const DeleteByIdArgsSchema = z
   })
   .strict();
 
+const WebSearchToolArgsSchema = z
+  .object({
+    query: z.string().trim().min(1).max(500),
+    maxResults: z.number().int().min(1).max(10).optional()
+  })
+  .strict();
+
 /**
  * Routes model tool calls in the Electron Main process, managing ArtifactStore
  * and NotesRecordsStore persistence, AvatarState `working` transitions, and
@@ -129,12 +138,14 @@ const DeleteByIdArgsSchema = z
 export class ToolRouter {
   private readonly artifactStore: ArtifactStore;
   private readonly notesRecordsStore: NotesRecordsStore;
+  private readonly webSearchProvider?: WebSearchProvider;
   private readonly onWorkingStateChange?: (working: boolean) => void;
   private listeners = new Set<(event: ArtifactEvent) => void>();
 
   constructor(options: ToolRouterOptions) {
     this.artifactStore = options.artifactStore;
     this.notesRecordsStore = options.notesRecordsStore;
+    this.webSearchProvider = options.webSearchProvider;
     this.onWorkingStateChange = options.onWorkingStateChange;
   }
 
@@ -253,6 +264,23 @@ export class ToolRouter {
         name: 'list_records',
         description: 'Lista todos os Records persistidos.',
         parameters: { type: 'object', properties: {} }
+      },
+      {
+        type: 'function',
+        name: 'web_search',
+        description:
+          'Realiza uma busca na web usando o provedor configurado (Exa ou Brave Search) e retorna resultados padronizados.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Consulta de busca na web.' },
+            maxResults: {
+              type: 'number',
+              description: 'Número máximo de resultados (1 a 10).'
+            }
+          },
+          required: ['query']
+        }
       }
     ];
   }
@@ -281,6 +309,8 @@ export class ToolRouter {
           const records = await this.notesRecordsStore.listRecords();
           return { ok: true, data: records };
         }
+        case 'web_search':
+          return await this.handleWebSearch(call.arguments);
         default:
           return { ok: false, error: `Unknown tool: ${call.name}` };
       }
@@ -357,5 +387,21 @@ export class ToolRouter {
       this.emitArtifactEvent({ type: 'record_deleted', recordId: id });
     }
     return { ok: true, data: { deleted, id } };
+  }
+
+  private async handleWebSearch(rawArgs: unknown): Promise<ToolExecutionResult> {
+    if (!this.webSearchProvider) {
+      return {
+        ok: false,
+        error: 'WebSearchProvider não está configurado. Verifique as Configurações.'
+      };
+    }
+    const parsed = WebSearchToolArgsSchema.parse(rawArgs);
+    const response = await this.webSearchProvider.search(parsed);
+    return {
+      ok: response.ok,
+      data: response,
+      ...(response.ok ? {} : { error: response.message })
+    };
   }
 }
