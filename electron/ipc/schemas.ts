@@ -74,7 +74,13 @@ export const IPC_CHANNELS = {
   DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings',
   PERSONALITIES_LIST: 'personalities:list',
   PERSONALITIES_SAVE: 'personalities:save',
-  PERSONALITIES_DELETE: 'personalities:delete'
+  PERSONALITIES_DELETE: 'personalities:delete',
+  WINDOW_SHOW_MAIN: 'window:showMain',
+  WINDOW_HIDE_TO_MASCOT: 'window:hideToMascot',
+  WINDOW_MASCOT_SET_IGNORE_MOUSE: 'window:mascotSetIgnoreMouse',
+  WINDOW_MASCOT_MOVE: 'window:mascotMove',
+  WINDOW_MASCOT_BADGE: 'window:mascotBadge',
+  APP_QUIT: 'app:quit'
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
@@ -152,6 +158,42 @@ export const DeleteResultSchema = z
 
 export const RecordsListResponseSchema = z.array(DataRecordSchema);
 export const RecordsUpsertArgsSchema = z.tuple([DataRecordUpsertInputSchema]);
+
+export const OkResultSchema = z.object({ ok: z.literal(true) }).strict();
+
+export const MascotSetIgnoreMouseArgsSchema = z.tuple([
+  z
+    .object({
+      ignore: z.boolean()
+    })
+    .strict()
+]);
+
+export const MascotMoveArgsSchema = z.tuple([
+  z
+    .object({
+      x: z.number().finite(),
+      y: z.number().finite(),
+      persist: z.boolean().optional()
+    })
+    .strict()
+]);
+
+export const MascotMoveResultSchema = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    displayId: z.number().int()
+  })
+  .strict();
+
+export const MascotBadgeSchema = z
+  .object({
+    count: z.number().int().min(0)
+  })
+  .strict();
+
+export type MascotBadgePayload = z.infer<typeof MascotBadgeSchema>;
 export {
   AppSettingsSchema,
   AppSettingsPatchSchema,

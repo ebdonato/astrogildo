@@ -3,10 +3,14 @@ import {
   BrowserWindow,
   globalShortcut,
   ipcMain,
+  Menu,
+  nativeImage,
   nativeTheme,
+  screen,
   session,
   shell,
-  systemPreferences
+  systemPreferences,
+  Tray
 } from 'electron';
 import path from 'node:path';
 import {
@@ -20,17 +24,23 @@ import { PersonalityManager } from './personalities/PersonalityManager';
 import { WebSearchProvider } from './providers/WebSearchProvider';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
 import { buildCspHeader } from './security/csp';
-import { getMainWindowWebPreferences } from './security/windowConfig';
 import { ArtifactStore } from './store/ArtifactStore';
 import { LocalStore } from './store/LocalStore';
 import { NotesRecordsStore } from './store/NotesRecordsStore';
 import { SecretsManager } from './store/SecretsManager';
 import { SessionStore } from './store/SessionStore';
 import { ToolRouter } from './tools/ToolRouter';
+import { TrayManager } from './windows/TrayManager';
+import { WindowManager } from './windows/WindowManager';
 
-let mainWindow: BrowserWindow | null = null;
+let windowManager: WindowManager | null = null;
+let trayManager: TrayManager | null = null;
 let orchestrator: RealtimeOrchestrator | null = null;
 let hotkeyManager: HotkeyManager | null = null;
+
+// 16x16 cyan-accented PNG for Windows System Tray without external asset dependency
+const TRAY_ICON_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVR4nGNgGAWjgP6ASf//fwYkTExMkD6w4Z9B8z8DAwMDAwMDw3+G/wz/Gf4z/Gf4z/Cf4T/Df4b/DP8Z/jP8Z/jP8J/hP8N/hv8M/xn+M/xn+M/wHwA2fR0b9U3fAAAAAElFTkSuQmCC';
 
 function resolveAppDataDir(): string {
   return app.isPackaged
@@ -42,35 +52,6 @@ function resolveEnvFilePath(): string {
   return app.isPackaged
     ? path.join(path.dirname(app.getPath('exe')), '.env.local')
     : path.join(app.getAppPath(), '.env.local');
-}
-
-function createMainWindow(): BrowserWindow {
-  const preloadPath = path.join(__dirname, 'preload.cjs');
-  const win = new BrowserWindow({
-    width: 1180,
-    height: 760,
-    minWidth: 900,
-    minHeight: 620,
-    title: 'Astrogildo',
-    backgroundColor: '#0b0e14',
-    frame: true,
-    transparent: false,
-    show: false,
-    webPreferences: getMainWindowWebPreferences(preloadPath)
-  });
-
-  win.once('ready-to-show', () => {
-    win.show();
-  });
-
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devServerUrl) {
-    void win.loadURL(devServerUrl);
-  } else {
-    void win.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'));
-  }
-
-  return win;
 }
 
 async function bootstrap(): Promise<void> {
@@ -108,10 +89,20 @@ async function bootstrap(): Promise<void> {
     webSearchProvider
   });
 
-  toolRouter.onArtifactEvent((event) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC_CHANNELS.ARTIFACT_EVENT, event);
+  windowManager = new WindowManager({
+    localStore,
+    screen,
+    preloadPath: path.join(__dirname, 'preload.cjs'),
+    appRootPath: app.getAppPath(),
+    devServerUrl: process.env.VITE_DEV_SERVER_URL,
+    createBrowserWindow: (options) => new BrowserWindow(options),
+    onQuit: () => {
+      app.quit();
     }
+  });
+
+  toolRouter.onArtifactEvent((event) => {
+    void windowManager?.handleArtifactEvent(event, { computerUseActive: false });
   });
 
   orchestrator = new RealtimeOrchestrator({
@@ -138,15 +129,12 @@ async function bootstrap(): Promise<void> {
   hotkeyManager.start(initialSettings.hotkeys);
 
   orchestrator.onStateChange((state) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC_CHANNELS.STATE_SYNC, state);
-    }
+    windowManager?.broadcast(IPC_CHANNELS.STATE_SYNC, state);
+    trayManager?.updateState({ muted: state.muted });
   });
 
   orchestrator.onAvatarStateChange((avatarState) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC_CHANNELS.AVATAR_STATE, avatarState);
-    }
+    windowManager?.broadcast(IPC_CHANNELS.AVATAR_STATE, avatarState);
   });
 
   ipcMain.on(IPC_CHANNELS.AUDIO_CONNECT_PORT, (event) => {
@@ -197,6 +185,7 @@ async function bootstrap(): Promise<void> {
     orchestrator,
     artifactStore,
     notesRecordsStore,
+    windowManager,
     onSettingsUpdated: async (updated) => {
       hotkeyManager?.updateHotkeys(updated.hotkeys);
       if (orchestrator && orchestrator.getState().voiceInputMode !== updated.voiceInputMode) {
@@ -205,10 +194,25 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  mainWindow = createMainWindow();
-  mainWindow.on('closed', () => {
-    mainWindow = null;
+  await windowManager.init();
+
+  trayManager = new TrayManager({
+    createTray: () => new Tray(nativeImage.createFromDataURL(TRAY_ICON_DATA_URL)),
+    buildMenu: (template) => Menu.buildFromTemplate(template),
+    onShowMain: () => {
+      void windowManager?.showMainWindow();
+    },
+    onToggleMascot: () => {
+      void windowManager?.toggleMascotMode();
+    },
+    onToggleMute: () => {
+      orchestrator?.toggleMute();
+    },
+    onQuit: () => {
+      windowManager?.quit();
+    }
   });
+  trayManager.init();
 }
 
 app.whenReady().then(() => {
@@ -216,13 +220,15 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createMainWindow();
+      void windowManager?.showMainWindow();
     }
   });
 });
 
 app.on('will-quit', () => {
   hotkeyManager?.stop();
+  trayManager?.destroy();
+  windowManager?.dispose();
 });
 
 app.on('window-all-closed', () => {

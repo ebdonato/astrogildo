@@ -19,10 +19,14 @@ import {
   DiagnosticsRunArgsSchema,
   EnvironmentDiagnosticReportSchema,
   IPC_CHANNELS,
+  MascotMoveArgsSchema,
+  MascotMoveResultSchema,
+  MascotSetIgnoreMouseArgsSchema,
   NoArgsSchema,
   NoteSchema,
   NotesListResponseSchema,
   NotesUpsertArgsSchema,
+  OkResultSchema,
   OpenMicSettingsResultSchema,
   PersonalitiesDeleteArgsSchema,
   PersonalitiesListResponseSchema,
@@ -47,6 +51,18 @@ export interface IpcMainLike {
   ): void;
 }
 
+export interface WindowManagerLike {
+  showMainWindow(): Promise<void> | void;
+  hideToMascot(): Promise<void> | void;
+  setMascotIgnoreMouse(ignore: boolean): void;
+  moveMascotWindow(
+    x: number,
+    y: number,
+    persist: boolean
+  ): Promise<{ x: number; y: number; displayId: number }>;
+  quit(): void;
+}
+
 export interface RegisterIpcDependencies {
   ipcMain: IpcMainLike;
   localStore: LocalStore;
@@ -56,6 +72,7 @@ export interface RegisterIpcDependencies {
   orchestrator?: RealtimeOrchestrator;
   artifactStore?: ArtifactStore;
   notesRecordsStore?: NotesRecordsStore;
+  windowManager?: WindowManagerLike;
   onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
 }
 
@@ -85,6 +102,7 @@ export function registerIpcHandlers({
   orchestrator,
   artifactStore,
   notesRecordsStore,
+  windowManager,
   onSettingsUpdated
 }: RegisterIpcDependencies): void {
   const personalityManager =
@@ -319,6 +337,60 @@ export function registerIpcHandlers({
         deleted: await notesRecordsStore.deleteRecord(id),
         id
       })
+    );
+  }
+
+  if (windowManager) {
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.WINDOW_SHOW_MAIN,
+      NoArgsSchema,
+      OkResultSchema,
+      async () => {
+        await windowManager.showMainWindow();
+        return { ok: true as const };
+      }
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.WINDOW_HIDE_TO_MASCOT,
+      NoArgsSchema,
+      OkResultSchema,
+      async () => {
+        await windowManager.hideToMascot();
+        return { ok: true as const };
+      }
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.WINDOW_MASCOT_SET_IGNORE_MOUSE,
+      MascotSetIgnoreMouseArgsSchema,
+      OkResultSchema,
+      ([{ ignore }]) => {
+        windowManager.setMascotIgnoreMouse(ignore);
+        return { ok: true as const };
+      }
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.WINDOW_MASCOT_MOVE,
+      MascotMoveArgsSchema,
+      MascotMoveResultSchema,
+      ([{ x, y, persist }]) => windowManager.moveMascotWindow(x, y, persist ?? false)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.APP_QUIT,
+      NoArgsSchema,
+      OkResultSchema,
+      () => {
+        windowManager.quit();
+        return { ok: true as const };
+      }
     );
   }
 }
