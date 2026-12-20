@@ -5,6 +5,10 @@ import type {
   MicrophonePermissionStatus
 } from '../electron/diagnostics/DiagnosticsService';
 import type { SessionRuntimeState } from '../electron/realtime/RealtimeOrchestrator';
+import type {
+  Personality,
+  SavePersonalityInput
+} from '../electron/personalities/PersonalityManager';
 import type { AppSettings, AppSettingsPatch } from '../electron/store/settingsSchema';
 import type { SecretsStatus } from '../electron/store/SecretsManager';
 import { AudioEngine } from './audio/AudioEngine';
@@ -71,6 +75,7 @@ export const App: React.FC = () => {
   const [localError, setLocalError] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<EnvironmentDiagnosticReport | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [personalities, setPersonalities] = useState<Personality[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
 
@@ -98,17 +103,20 @@ export const App: React.FC = () => {
         return;
       }
       const clientContext = await collectMicrophoneContext();
-      const [loadedSettings, loadedSecrets, loadedSession, diagReport] = await Promise.all([
-        window.astrogildo.settings.get(),
-        window.astrogildo.secrets.status(),
-        window.astrogildo.session.getState(),
-        window.astrogildo.diagnostics.run(clientContext)
-      ]);
+      const [loadedSettings, loadedSecrets, loadedSession, diagReport, loadedPersonalities] =
+        await Promise.all([
+          window.astrogildo.settings.get(),
+          window.astrogildo.secrets.status(),
+          window.astrogildo.session.getState(),
+          window.astrogildo.diagnostics.run(clientContext),
+          window.astrogildo.personalities.list()
+        ]);
       if (active) {
         setSettings(loadedSettings);
         setSecretsStatus(loadedSecrets);
         setSessionState(loadedSession);
         setDiagnostics(diagReport);
+        setPersonalities(loadedPersonalities);
       }
     };
     void loadInitialState();
@@ -135,6 +143,44 @@ export const App: React.FC = () => {
     }
     const updated = await window.astrogildo.settings.update(patch);
     setSettings(updated);
+  };
+
+  const handleRefreshPersonalities = async () => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const list = await window.astrogildo.personalities.list();
+    setPersonalities(list);
+  };
+
+  const handleSelectPersonality = async (slug: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const updated = await window.astrogildo.settings.update({ personality: slug });
+    setSettings(updated);
+  };
+
+  const handleSavePersonality = async (input: SavePersonalityInput): Promise<Personality> => {
+    if (!window.astrogildo) {
+      throw new Error('Bridge Astrogildo indisponível.');
+    }
+    const saved = await window.astrogildo.personalities.save(input);
+    await handleRefreshPersonalities();
+    return saved;
+  };
+
+  const handleDeletePersonality = async (slug: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.personalities.delete(slug);
+    const [updatedSettings, list] = await Promise.all([
+      window.astrogildo.settings.get(),
+      window.astrogildo.personalities.list()
+    ]);
+    setSettings(updatedSettings);
+    setPersonalities(list);
   };
 
   const handleReloadSecrets = async () => {
@@ -374,6 +420,14 @@ export const App: React.FC = () => {
               <strong>{settings?.hotkeys.pushToTalk ?? 'F9'}</strong>
             </div>
             <div className="status-row">
+              <span>Personality</span>
+              <strong>
+                {personalities.find((p) => p.slug === settings?.personality)?.title ??
+                  settings?.personality ??
+                  'Equilibrado'}
+              </strong>
+            </div>
+            <div className="status-row">
               <span>Toggle Voz</span>
               <strong>{settings?.hotkeys.toggleVoice ?? 'Ctrl+Shift+Space'}</strong>
             </div>
@@ -395,8 +449,13 @@ export const App: React.FC = () => {
           secretsStatus={secretsStatus}
           diagnostics={diagnostics}
           diagnosticsLoading={diagnosticsLoading}
+          personalities={personalities}
           initialTab={settingsTab}
           onSave={handleSaveSettings}
+          onSelectPersonality={handleSelectPersonality}
+          onSavePersonality={handleSavePersonality}
+          onDeletePersonality={handleDeletePersonality}
+          onRefreshPersonalities={handleRefreshPersonalities}
           onReloadSecrets={handleReloadSecrets}
           onRunDiagnostics={runDiagnostics}
           onOpenMicSettings={handleOpenMicSettings}

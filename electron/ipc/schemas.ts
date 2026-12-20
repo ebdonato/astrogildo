@@ -21,6 +21,15 @@ import {
   type AvatarState,
   type SessionRuntimeState
 } from '../realtime/RealtimeOrchestrator';
+import {
+  DeletePersonalityResultSchema,
+  PersonalitySchema,
+  PersonalitySlugSchema,
+  SavePersonalityInputSchema,
+  type DeletePersonalityResult,
+  type Personality,
+  type SavePersonalityInput
+} from '../personalities/PersonalityManager';
 
 export const IPC_CHANNELS = {
   SETTINGS_GET: 'settings:get',
@@ -37,7 +46,10 @@ export const IPC_CHANNELS = {
   STATE_SYNC: 'state:sync',
   AVATAR_STATE: 'avatar:state',
   DIAGNOSTICS_RUN: 'diagnostics:run',
-  DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings'
+  DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings',
+  PERSONALITIES_LIST: 'personalities:list',
+  PERSONALITIES_SAVE: 'personalities:save',
+  PERSONALITIES_DELETE: 'personalities:delete'
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
@@ -73,6 +85,16 @@ export const DiagnosticsRunArgsSchema = z.union([
   z.tuple([DiagnosticsClientContextSchema])
 ]);
 
+export const PersonalitiesListResponseSchema = z.array(PersonalitySchema);
+export const PersonalitiesSaveArgsSchema = z.tuple([SavePersonalityInputSchema]);
+export const PersonalitiesDeleteArgsSchema = z.tuple([
+  z
+    .object({
+      slug: PersonalitySlugSchema
+    })
+    .strict()
+]);
+
 export {
   AppSettingsSchema,
   AppSettingsPatchSchema,
@@ -82,7 +104,10 @@ export {
   VoiceInputModeSchema,
   DiagnosticsClientContextSchema,
   EnvironmentDiagnosticReportSchema,
-  OpenMicSettingsResultSchema
+  OpenMicSettingsResultSchema,
+  PersonalitySchema,
+  SavePersonalityInputSchema,
+  DeletePersonalityResultSchema
 };
 export type {
   AppSettings,
@@ -91,5 +116,8 @@ export type {
   AvatarState,
   DiagnosticsClientContext,
   EnvironmentDiagnosticReport,
-  OpenMicSettingsResult
+  OpenMicSettingsResult,
+  Personality,
+  SavePersonalityInput,
+  DeletePersonalityResult
 };

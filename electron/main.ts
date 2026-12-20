@@ -16,6 +16,7 @@ import {
 } from './diagnostics/DiagnosticsService';
 import { HotkeyManager } from './hotkeys/HotkeyManager';
 import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
+import { PersonalityManager } from './personalities/PersonalityManager';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
 import { buildCspHeader } from './security/csp';
 import { getMainWindowWebPreferences } from './security/windowConfig';
@@ -85,6 +86,7 @@ async function bootstrap(): Promise<void> {
 
   const localStore = new LocalStore(resolveAppDataDir());
   const sessionStore = new SessionStore(localStore);
+  const personalityManager = new PersonalityManager(localStore.resolveSafePath('personalities'));
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
   const initialSettings = await localStore.getSettings();
@@ -92,7 +94,8 @@ async function bootstrap(): Promise<void> {
   orchestrator = new RealtimeOrchestrator({
     localStore,
     sessionStore,
-    secretsManager
+    secretsManager,
+    personalityManager
   });
 
   hotkeyManager = new HotkeyManager({
@@ -165,6 +168,7 @@ async function bootstrap(): Promise<void> {
     localStore,
     secretsManager,
     diagnosticsService,
+    personalityManager,
     orchestrator,
     onSettingsUpdated: async (updated) => {
       hotkeyManager?.updateHotkeys(updated.hotkeys);

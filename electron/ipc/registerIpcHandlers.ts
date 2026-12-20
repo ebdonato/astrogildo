@@ -1,16 +1,22 @@
 import { z } from 'zod';
 import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
+import { PersonalityManager } from '../personalities/PersonalityManager';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
 import type { AppSettings } from '../store/settingsSchema';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
+  DeletePersonalityResultSchema,
   DiagnosticsRunArgsSchema,
   EnvironmentDiagnosticReportSchema,
   IPC_CHANNELS,
   NoArgsSchema,
   OpenMicSettingsResultSchema,
+  PersonalitiesDeleteArgsSchema,
+  PersonalitiesListResponseSchema,
+  PersonalitiesSaveArgsSchema,
+  PersonalitySchema,
   SecretsStatusSchema,
   SessionRuntimeStateSchema,
   SessionSendTextArgsSchema,
@@ -33,6 +39,7 @@ export interface RegisterIpcDependencies {
   localStore: LocalStore;
   secretsManager: SecretsManager;
   diagnosticsService: DiagnosticsService;
+  personalityManager?: PersonalityManager;
   orchestrator?: RealtimeOrchestrator;
   onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
 }
@@ -59,9 +66,14 @@ export function registerIpcHandlers({
   localStore,
   secretsManager,
   diagnosticsService,
+  personalityManager: providedPersonalityManager,
   orchestrator,
   onSettingsUpdated
 }: RegisterIpcDependencies): void {
+  const personalityManager =
+    providedPersonalityManager ??
+    new PersonalityManager(localStore.resolveSafePath('personalities'));
+
   registerValidatedChannel(
     ipcMain,
     IPC_CHANNELS.SETTINGS_GET,
@@ -86,6 +98,9 @@ export function registerIpcHandlers({
           current.session.provider !== updated.providers.voice
         ) {
           await orchestrator.switchVoiceProvider(updated.providers.voice);
+        }
+        if (patch.personality) {
+          await orchestrator.applyPersonality(updated.personality);
         }
       }
       await onSettingsUpdated?.(updated);
@@ -123,6 +138,47 @@ export function registerIpcHandlers({
     NoArgsSchema,
     OpenMicSettingsResultSchema,
     () => diagnosticsService.openMicSettings()
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.PERSONALITIES_LIST,
+    NoArgsSchema,
+    PersonalitiesListResponseSchema,
+    () => personalityManager.list()
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.PERSONALITIES_SAVE,
+    PersonalitiesSaveArgsSchema,
+    PersonalitySchema,
+    async ([input]) => {
+      const saved = await personalityManager.save(input);
+      const settings = await localStore.getSettings();
+      if (settings.personality === saved.slug && orchestrator) {
+        await orchestrator.applyPersonality(saved.slug);
+      }
+      return saved;
+    }
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.PERSONALITIES_DELETE,
+    PersonalitiesDeleteArgsSchema,
+    DeletePersonalityResultSchema,
+    async ([{ slug }]) => {
+      const result = await personalityManager.delete(slug);
+      const settings = await localStore.getSettings();
+      if (result.deleted && settings.personality === slug) {
+        await localStore.updateSettings({ personality: 'default' });
+        if (orchestrator) {
+          await orchestrator.applyPersonality('default');
+        }
+      }
+      return result;
+    }
   );
 
   if (orchestrator) {

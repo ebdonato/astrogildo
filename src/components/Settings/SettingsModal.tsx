@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import type { EnvironmentDiagnosticReport } from '../../../electron/diagnostics/DiagnosticsService';
+import type {
+  Personality,
+  SavePersonalityInput
+} from '../../../electron/personalities/PersonalityManager';
 import type { AppSettings, AppSettingsPatch } from '../../../electron/store/settingsSchema';
 import type { SecretsStatus } from '../../../electron/store/SecretsManager';
 import { EnvironmentDiagnosticPanel } from './EnvironmentDiagnosticPanel';
@@ -8,16 +12,22 @@ import {
   getSearchProviderOptions,
   getVoiceProviderOptions
 } from './providerOptions';
+import { PersonalitiesTab } from './PersonalitiesTab';
 
-export type SettingsTab = 'general' | 'diagnostics';
+export type SettingsTab = 'general' | 'personalities' | 'diagnostics';
 
 export interface SettingsModalProps {
   settings: AppSettings;
   secretsStatus: SecretsStatus;
   diagnostics: EnvironmentDiagnosticReport | null;
   diagnosticsLoading: boolean;
+  personalities: Personality[];
   initialTab?: SettingsTab;
   onSave: (patch: AppSettingsPatch) => Promise<void>;
+  onSelectPersonality: (slug: string) => Promise<void>;
+  onSavePersonality: (input: SavePersonalityInput) => Promise<Personality>;
+  onDeletePersonality: (slug: string) => Promise<void>;
+  onRefreshPersonalities: () => Promise<void>;
   onReloadSecrets: () => Promise<void>;
   onRunDiagnostics: () => Promise<void>;
   onOpenMicSettings: () => Promise<void>;
@@ -36,8 +46,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   secretsStatus,
   diagnostics,
   diagnosticsLoading,
+  personalities,
   initialTab = 'general',
   onSave,
+  onSelectPersonality,
+  onSavePersonality,
+  onDeletePersonality,
+  onRefreshPersonalities,
   onReloadSecrets,
   onRunDiagnostics,
   onOpenMicSettings,
@@ -121,6 +136,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'personalities'}
+            className={`tab-btn ${activeTab === 'personalities' ? 'active' : ''}`}
+            onClick={() => setActiveTab('personalities')}
+          >
+            Personalities
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'diagnostics'}
             className={`tab-btn ${activeTab === 'diagnostics' ? 'active' : ''}`}
             onClick={() => setActiveTab('diagnostics')}
@@ -140,6 +164,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onRunDiagnostics={onRunDiagnostics}
             onOpenMicSettings={onOpenMicSettings}
             onReloadSecrets={onReloadSecrets}
+          />
+        ) : activeTab === 'personalities' ? (
+          <PersonalitiesTab
+            personalities={personalities}
+            activeSlug={settings.personality}
+            onSelectPersonality={onSelectPersonality}
+            onSavePersonality={onSavePersonality}
+            onDeletePersonality={onDeletePersonality}
+            onRefresh={onRefreshPersonalities}
           />
         ) : (
           <>
@@ -336,7 +369,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="modal-footer">
           <button type="button" className="btn" onClick={onClose}>
-            {activeTab === 'diagnostics' ? 'Fechar' : 'Cancelar'}
+            {activeTab === 'general' ? 'Cancelar' : 'Fechar'}
           </button>
           {activeTab === 'general' ? (
             <button type="submit" className="btn btn-primary" disabled={saving}>
