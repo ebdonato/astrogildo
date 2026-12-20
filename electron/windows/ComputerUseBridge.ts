@@ -10,6 +10,23 @@ import {
   type CaptureMetadata,
   type RectBounds
 } from './coordinateMapper';
+import {
+  normalizeShortcut,
+  validateOpenAppTarget,
+  type ConfirmationDecision,
+  type ConfirmationRequest,
+  type UiaElementRef
+} from './riskClassifier';
+
+export const ElevatedWindowBlockInfoSchema = z
+  .object({
+    code: z.literal('ELEVATED_WINDOW_BLOCKED'),
+    processName: z.string().min(1),
+    message: z.string().min(1),
+    timestamp: z.string().min(1)
+  })
+  .strict();
+export type ElevatedWindowBlockInfo = z.infer<typeof ElevatedWindowBlockInfoSchema>;
 
 export const ComputerUseStateSchema = z
   .object({
@@ -145,6 +162,13 @@ export class ComputerUseBridge {
 
   private queueTail: Promise<void> = Promise.resolve();
   private stateListeners = new Set<(state: ComputerUseState) => void>();
+  private confirmationListeners = new Set<(request: ConfirmationRequest | null) => void>();
+  private elevatedBlockListeners = new Set<(info: ElevatedWindowBlockInfo) => void>();
+
+  private pendingConfirmation: {
+    request: ConfirmationRequest;
+    resolve: (approved: boolean) => void;
+  } | null = null;
 
   constructor(options: ComputerUseBridgeOptions = {}) {
     this.workerScriptPath = resolveWorkerScriptPath(options.workerScriptPath);
@@ -172,6 +196,36 @@ export class ComputerUseBridge {
     };
   }
 
+  onConfirmationChange(listener: (request: ConfirmationRequest | null) => void): () => void {
+    this.confirmationListeners.add(listener);
+    return () => {
+      this.confirmationListeners.delete(listener);
+    };
+  }
+
+  onElevatedBlock(listener: (info: ElevatedWindowBlockInfo) => void): () => void {
+    this.elevatedBlockListeners.add(listener);
+    return () => {
+      this.elevatedBlockListeners.delete(listener);
+    };
+  }
+
+  getPendingConfirmation(): ConfirmationRequest | null {
+    return this.pendingConfirmation?.request ?? null;
+  }
+
+  private emitConfirmation(request: ConfirmationRequest | null): void {
+    for (const listener of this.confirmationListeners) {
+      listener(request);
+    }
+  }
+
+  private emitElevatedBlock(info: ElevatedWindowBlockInfo): void {
+    for (const listener of this.elevatedBlockListeners) {
+      listener(info);
+    }
+  }
+
   private emitState(): void {
     const snapshot = this.getState();
     for (const listener of this.stateListeners) {
@@ -185,6 +239,7 @@ export class ComputerUseBridge {
     }
 
     if (!enabled) {
+      this.cancelPendingConfirmation();
       this.enabled = false;
       this.lastError = null;
       await this.stopWorker();
@@ -303,11 +358,113 @@ export class ComputerUseBridge {
     return this.sendCommand('scroll', params);
   }
 
+  async getElementAt(x: number, y: number): Promise<UiaElementRef | null> {
+    this.assertEnabled();
+    if (!this.lastCapture || !this.lastVirtualScreen) {
+      return null;
+    }
+    try {
+      const mapped = this.mapCoordinates(x, y);
+      const data = (await this.sendCommand('element_at', {
+        absX: mapped.absX,
+        absY: mapped.absY
+      })) as UiaElementRef | null | undefined;
+      if (!data || typeof data !== 'object') {
+        return null;
+      }
+      return {
+        name: typeof data.name === 'string' ? data.name : null,
+        controlType: typeof data.controlType === 'string' ? data.controlType : null
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async openApp(target: string): Promise<unknown> {
+    this.assertEnabled();
+    const validation = validateOpenAppTarget(target);
+    if (!validation.valid) {
+      const err = new Error(validation.reason) as Error & { code?: string };
+      err.code = 'UNSAFE_OPEN_APP';
+      throw err;
+    }
+    return this.sendCommand('open_app', { target: validation.normalizedTarget });
+  }
+
+  async pressHotkey(shortcut: string): Promise<unknown> {
+    this.assertEnabled();
+    const normalized = normalizeShortcut(shortcut);
+    if (normalized === 'Ctrl+Alt+Delete') {
+      const err = new Error(
+        'O atalho Ctrl+Alt+Del é permanentemente bloqueado por segurança.'
+      ) as Error & { code?: string };
+      err.code = 'ACTION_BLOCKED';
+      throw err;
+    }
+    return this.sendCommand('press_hotkey', { shortcut: normalized });
+  }
+
+  requestConfirmation(
+    input: Omit<ConfirmationRequest, 'id' | 'createdAt'>
+  ): Promise<boolean> {
+    this.cancelPendingConfirmation();
+
+    const request: ConfirmationRequest = {
+      ...input,
+      id: `conf-${randomUUID()}`,
+      createdAt: new Date().toISOString()
+    };
+
+    return new Promise<boolean>((resolve) => {
+      this.pendingConfirmation = { request, resolve };
+      this.emitConfirmation(request);
+    });
+  }
+
+  respondConfirmation(requestId: string, decision: ConfirmationDecision): boolean {
+    if (!this.pendingConfirmation || this.pendingConfirmation.request.id !== requestId) {
+      return false;
+    }
+    const current = this.pendingConfirmation;
+    this.pendingConfirmation = null;
+    this.emitConfirmation(null);
+    current.resolve(decision === 'confirm');
+    return true;
+  }
+
+  respondActiveConfirmation(decision: ConfirmationDecision): boolean {
+    if (!this.pendingConfirmation) {
+      return false;
+    }
+    return this.respondConfirmation(this.pendingConfirmation.request.id, decision);
+  }
+
+  async killSwitch(): Promise<ComputerUseState> {
+    this.cancelPendingConfirmation();
+    this.enabled = false;
+    this.lastError = null;
+    await this.stopWorker('Abortado pelo KillSwitch.');
+    this.emitState();
+    return this.getState();
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.cancelPendingConfirmation();
     this.enabled = false;
     await this.stopWorker();
     this.emitState();
+  }
+
+  private cancelPendingConfirmation(): void {
+    if (!this.pendingConfirmation) {
+      return;
+    }
+    const current = this.pendingConfirmation;
+    this.pendingConfirmation = null;
+    this.emitConfirmation(null);
+    current.resolve(false);
   }
 
   private assertEnabled(): void {
@@ -408,7 +565,7 @@ export class ComputerUseBridge {
     this.emitState();
   }
 
-  private async stopWorker(): Promise<void> {
+  private async stopWorker(reason = 'Worker shutting down'): Promise<void> {
     const proc = this.worker;
     if (!proc) {
       return;
@@ -419,7 +576,7 @@ export class ComputerUseBridge {
       const current = this.inflight;
       this.inflight = null;
       clearTimeout(current.timer);
-      current.reject(new Error('Worker shutting down'));
+      current.reject(new Error(reason));
     }
 
     try {
@@ -466,9 +623,29 @@ export class ComputerUseBridge {
       });
 
       if (!response.ok) {
-        const error = new Error(response.error ?? `Worker action "${action}" failed`);
+        const error = new Error(response.error ?? `Worker action "${action}" failed`) as Error & {
+          code?: string;
+          processName?: string;
+        };
         if (response.code) {
-          (error as Error & { code?: string }).code = response.code;
+          error.code = response.code;
+        }
+        if (response.code === 'ELEVATED_WINDOW_BLOCKED') {
+          const dataObj =
+            response.data && typeof response.data === 'object'
+              ? (response.data as { processName?: unknown })
+              : undefined;
+          const processName =
+            typeof dataObj?.processName === 'string' && dataObj.processName.trim()
+              ? dataObj.processName.trim()
+              : 'processo elevado';
+          error.processName = processName;
+          this.emitElevatedBlock({
+            code: 'ELEVATED_WINDOW_BLOCKED',
+            processName,
+            message: error.message,
+            timestamp: new Date().toISOString()
+          });
         }
         throw error;
       }

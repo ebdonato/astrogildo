@@ -14,6 +14,8 @@ import { VoiceInputModeSchema, type AppSettings } from '../store/settingsSchema'
 import { BUILTIN_PRESETS, PersonalityManager } from '../personalities/PersonalityManager';
 import { composeSystemPrompt } from '../personalities/promptComposer';
 import { ToolRouter } from '../tools/ToolRouter';
+import type { ComputerUseBridge } from '../windows/ComputerUseBridge';
+import type { ConfirmationDecision } from '../windows/riskClassifier';
 import { GeminiLiveAdapter } from './GeminiLiveAdapter';
 import { OpenAIRealtimeAdapter } from './OpenAIRealtimeAdapter';
 import {
@@ -70,6 +72,7 @@ export interface RealtimeOrchestratorOptions {
   }) => Promise<void>;
   toolRouter?: ToolRouter;
   artifactStore?: ArtifactStore;
+  computerUseBridge?: ComputerUseBridge;
 }
 
 const DEFAULT_OPENAI_REALTIME_MODEL = 'gpt-4o-realtime-preview';
@@ -118,6 +121,7 @@ export class RealtimeOrchestrator {
   }) => Promise<void>;
   private readonly toolRouter?: ToolRouter;
   private readonly artifactStore?: ArtifactStore;
+  private readonly computerUseBridge?: ComputerUseBridge;
 
   private audioPort: MessagePortLike | null = null;
   private stateListeners = new Set<(state: SessionRuntimeState) => void>();
@@ -145,6 +149,7 @@ export class RealtimeOrchestrator {
     this.secretsManager = options.secretsManager;
     this.toolRouter = options.toolRouter;
     this.artifactStore = options.artifactStore;
+    this.computerUseBridge = options.computerUseBridge;
     this.adapters = {
       openai: options.adapters?.openai ?? options.adapter ?? new OpenAIRealtimeAdapter(),
       gemini: options.adapters?.gemini ?? new GeminiLiveAdapter()
@@ -670,6 +675,7 @@ export class RealtimeOrchestrator {
         }
         break;
       case 'user_transcript':
+        this.tryResolveVoiceConfirmation(event.text);
         this.appendSessionMessage({
           id: `msg-${crypto.randomUUID()}`,
           role: 'user',
@@ -785,6 +791,29 @@ export class RealtimeOrchestrator {
     } finally {
       this.setWorkingState(false);
     }
+  }
+
+  private tryResolveVoiceConfirmation(text: string): boolean {
+    if (!this.computerUseBridge || !this.computerUseBridge.getPendingConfirmation()) {
+      return false;
+    }
+    const normalized = text
+      .trim()
+      .toLowerCase()
+      .replace(/[.,!?;:]+$/g, '')
+      .trim();
+
+    let decision: ConfirmationDecision | null = null;
+    if (/^(?:confirmar|sim,?\s*confirmar|pode\s*confirmar|confirmo)$/.test(normalized)) {
+      decision = 'confirm';
+    } else if (/^(?:cancelar|n[aã]o,?\s*cancelar|pode\s*cancelar|cancelo)$/.test(normalized)) {
+      decision = 'cancel';
+    }
+
+    if (!decision) {
+      return false;
+    }
+    return this.computerUseBridge.respondActiveConfirmation(decision);
   }
 
   private recordArtifactId(artifactId: string): void {

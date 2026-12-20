@@ -101,6 +101,13 @@ async function bootstrap(): Promise<void> {
   });
   computerUseBridge.onStateChange((state) => {
     windowManager?.broadcast(IPC_CHANNELS.COMPUTER_USE_STATE, state);
+    trayManager?.updateState({ computerUseActive: state.enabled });
+  });
+  computerUseBridge.onConfirmationChange((request) => {
+    windowManager?.broadcast(IPC_CHANNELS.COMPUTER_USE_CONFIRMATION, request);
+  });
+  computerUseBridge.onElevatedBlock((info) => {
+    windowManager?.broadcast(IPC_CHANNELS.COMPUTER_USE_ELEVATED_BLOCK, info);
   });
 
   const webSearchProvider = new WebSearchProvider({
@@ -142,7 +149,8 @@ async function bootstrap(): Promise<void> {
     secretsManager,
     personalityManager,
     toolRouter,
-    artifactStore
+    artifactStore,
+    computerUseBridge
   });
 
   hotkeyManager = new HotkeyManager({
@@ -155,6 +163,9 @@ async function bootstrap(): Promise<void> {
     },
     onToggleVoice: () => {
       orchestrator?.toggleMute();
+    },
+    onKillSwitch: () => {
+      void computerUseBridge?.killSwitch();
     }
   });
   hotkeyManager.start(initialSettings.hotkeys);
@@ -266,6 +277,9 @@ async function bootstrap(): Promise<void> {
     },
     onToggleMute: () => {
       orchestrator?.toggleMute();
+    },
+    onDisableComputerUse: () => {
+      void computerUseBridge?.killSwitch();
     },
     onQuit: () => {
       windowManager?.quit();

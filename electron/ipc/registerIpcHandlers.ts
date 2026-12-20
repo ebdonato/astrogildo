@@ -12,6 +12,8 @@ import { ComputerUseBridge } from '../windows/ComputerUseBridge';
 import {
   AppSettingsSchema,
   ArtifactImageActionArgsSchema,
+  ComputerUseRespondConfirmationArgsSchema,
+  ComputerUseRespondConfirmationResultSchema,
   ComputerUseSetEnabledArgsSchema,
   ComputerUseStateSchema,
   ComputerUseWorkerDiagnosticSchema,
@@ -528,6 +530,24 @@ export function registerIpcHandlers({
       NoArgsSchema,
       ComputerUseWorkerDiagnosticSchema,
       () => computerUseBridge.testWorker()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.COMPUTER_USE_RESPOND_CONFIRMATION,
+      ComputerUseRespondConfirmationArgsSchema,
+      ComputerUseRespondConfirmationResultSchema,
+      ([{ requestId, decision }]) => ({
+        handled: computerUseBridge.respondConfirmation(requestId, decision)
+      })
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.COMPUTER_USE_KILL,
+      NoArgsSchema,
+      ComputerUseStateSchema,
+      () => computerUseBridge.killSwitch()
     );
   }
 }

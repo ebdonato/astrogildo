@@ -23,6 +23,10 @@ import {
 } from '../store/NotesRecordsStore';
 import type { ComputerUseBridge } from '../windows/ComputerUseBridge';
 import {
+  classifyComputerUseAction,
+  type UiaElementRef
+} from '../windows/riskClassifier';
+import {
   ThumbnailBoardSchema,
   ThumbnailBoardStore
 } from '../store/ThumbnailBoardStore';
@@ -177,6 +181,18 @@ const ScrollToolArgsSchema = z
     deltaY: z.number().int(),
     x: z.number().optional(),
     y: z.number().optional()
+  })
+  .strict();
+
+const OpenAppToolArgsSchema = z
+  .object({
+    target: z.string().trim().min(1).max(260)
+  })
+  .strict();
+
+const PressHotkeyToolArgsSchema = z
+  .object({
+    shortcut: z.string().trim().min(1).max(100)
   })
   .strict();
 
@@ -545,6 +561,32 @@ export class ToolRouter {
           },
           required: ['deltaY']
         }
+      },
+      {
+        type: 'function',
+        name: 'open_app',
+        description:
+          'Abre um aplicativo no Windows pelo nome ou caminho executável validado (Nível 2 — requer ConfirmationRequest; nunca usa cmd /c ou shell livre).',
+        parameters: {
+          type: 'object',
+          properties: {
+            target: { type: 'string' }
+          },
+          required: ['target']
+        }
+      },
+      {
+        type: 'function',
+        name: 'press_hotkey',
+        description:
+          'Envia um atalho de teclado no Windows (atalhos sensíveis como Alt+F4, Ctrl+W, Delete, Win+R exigem ConfirmationRequest; Ctrl+Alt+Del é bloqueado).',
+        parameters: {
+          type: 'object',
+          properties: {
+            shortcut: { type: 'string' }
+          },
+          required: ['shortcut']
+        }
       }
     ];
   }
@@ -592,7 +634,9 @@ export class ToolRouter {
         case 'type_text':
         case 'press_enter':
         case 'scroll':
-          return await this.handleComputerUseLevel1(call.name, call.arguments);
+        case 'open_app':
+        case 'press_hotkey':
+          return await this.handleComputerUseTool(call.name, call.arguments);
         default:
           return { ok: false, error: `Unknown tool: ${call.name}` };
       }
@@ -827,7 +871,7 @@ export class ToolRouter {
     };
   }
 
-  private async handleComputerUseLevel1(
+  private async handleComputerUseTool(
     name: string,
     rawArgs: unknown
   ): Promise<ToolExecutionResult> {
@@ -843,40 +887,141 @@ export class ToolRouter {
       };
     }
 
+    let parsedArgs: Record<string, unknown> = {};
+    let uiaElement: UiaElementRef | null = null;
+
     switch (name) {
-      case 'screenshot': {
-        const args = ScreenshotToolArgsSchema.parse(rawArgs ?? {});
-        return { ok: true, data: await bridge.screenshot(args.displayId) };
-      }
-      case 'inspect_ui': {
-        const args = InspectUiToolArgsSchema.parse(rawArgs ?? {});
-        return { ok: true, data: await bridge.inspectUi(args) };
-      }
+      case 'screenshot':
+        parsedArgs = ScreenshotToolArgsSchema.parse(rawArgs ?? {});
+        break;
+      case 'inspect_ui':
+        parsedArgs = InspectUiToolArgsSchema.parse(rawArgs ?? {});
+        break;
       case 'click': {
         const args = ClickToolArgsSchema.parse(rawArgs);
-        return {
-          ok: true,
-          data: await bridge.click(args.x, args.y, { button: args.button })
-        };
+        parsedArgs = args;
+        uiaElement = await bridge.getElementAt(args.x, args.y);
+        break;
       }
       case 'double_click': {
         const args = DoubleClickToolArgsSchema.parse(rawArgs);
-        return { ok: true, data: await bridge.doubleClick(args.x, args.y) };
+        parsedArgs = args;
+        uiaElement = await bridge.getElementAt(args.x, args.y);
+        break;
       }
-      case 'type_text': {
-        const args = TypeTextToolArgsSchema.parse(rawArgs);
-        return { ok: true, data: await bridge.typeText(args.text) };
-      }
-      case 'press_enter': {
-        PressEnterToolArgsSchema.parse(rawArgs ?? {});
-        return { ok: true, data: await bridge.pressEnter() };
-      }
-      case 'scroll': {
-        const args = ScrollToolArgsSchema.parse(rawArgs);
-        return { ok: true, data: await bridge.scroll(args.deltaY, args.x, args.y) };
-      }
+      case 'type_text':
+        parsedArgs = TypeTextToolArgsSchema.parse(rawArgs);
+        break;
+      case 'press_enter':
+        parsedArgs = PressEnterToolArgsSchema.parse(rawArgs ?? {});
+        break;
+      case 'scroll':
+        parsedArgs = ScrollToolArgsSchema.parse(rawArgs);
+        break;
+      case 'open_app':
+        parsedArgs = OpenAppToolArgsSchema.parse(rawArgs);
+        break;
+      case 'press_hotkey':
+        parsedArgs = PressHotkeyToolArgsSchema.parse(rawArgs);
+        break;
       default:
         return { ok: false, error: `Unsupported ComputerUseMode tool: ${name}` };
+    }
+
+    const classification = classifyComputerUseAction({
+      action: name,
+      args: parsedArgs,
+      uiaElement
+    });
+
+    if (classification.level === 'blocked') {
+      return {
+        ok: false,
+        error: classification.reason
+      };
+    }
+
+    if (classification.level === 2) {
+      const approved = await bridge.requestConfirmation({
+        action: name,
+        summary: classification.summary,
+        riskReason: classification.riskReason,
+        ...(classification.targetLabel ? { targetLabel: classification.targetLabel } : {}),
+        ...(classification.shortcut ? { shortcut: classification.shortcut } : {})
+      });
+      if (!approved) {
+        return {
+          ok: false,
+          error: 'Ação cancelada pelo usuário ou interrompida pelo KillSwitch.'
+        };
+      }
+      if (!bridge.isEnabled()) {
+        return {
+          ok: false,
+          error: 'ComputerUseMode foi desativado antes da execução da ação.'
+        };
+      }
+    }
+
+    try {
+      switch (name) {
+        case 'screenshot':
+          return {
+            ok: true,
+            data: await bridge.screenshot(parsedArgs.displayId as number | undefined)
+          };
+        case 'inspect_ui':
+          return {
+            ok: true,
+            data: await bridge.inspectUi(
+              parsedArgs as { maxDepth?: number; maxElements?: number }
+            )
+          };
+        case 'click':
+          return {
+            ok: true,
+            data: await bridge.click(parsedArgs.x as number, parsedArgs.y as number, {
+              button: parsedArgs.button as 'left' | 'right' | undefined
+            })
+          };
+        case 'double_click':
+          return {
+            ok: true,
+            data: await bridge.doubleClick(parsedArgs.x as number, parsedArgs.y as number)
+          };
+        case 'type_text':
+          return { ok: true, data: await bridge.typeText(parsedArgs.text as string) };
+        case 'press_enter':
+          return { ok: true, data: await bridge.pressEnter() };
+        case 'scroll':
+          return {
+            ok: true,
+            data: await bridge.scroll(
+              parsedArgs.deltaY as number,
+              parsedArgs.x as number | undefined,
+              parsedArgs.y as number | undefined
+            )
+          };
+        case 'open_app':
+          return { ok: true, data: await bridge.openApp(parsedArgs.target as string) };
+        case 'press_hotkey':
+          return { ok: true, data: await bridge.pressHotkey(parsedArgs.shortcut as string) };
+        default:
+          return { ok: false, error: `Unsupported ComputerUseMode tool: ${name}` };
+      }
+    } catch (error) {
+      const errObj = error as Error & { code?: string; processName?: string };
+      if (errObj?.code === 'ELEVATED_WINDOW_BLOCKED') {
+        return {
+          ok: false,
+          error: errObj.message,
+          data: {
+            code: 'ELEVATED_WINDOW_BLOCKED',
+            processName: errObj.processName ?? 'processo elevado'
+          }
+        };
+      }
+      throw error;
     }
   }
 }

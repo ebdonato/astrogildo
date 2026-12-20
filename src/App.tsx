@@ -19,10 +19,18 @@ import type {
 import type { ThumbnailBoard } from '../electron/store/ThumbnailBoardStore';
 import type { AppSettings, AppSettingsPatch } from '../electron/store/settingsSchema';
 import type { SecretsStatus } from '../electron/store/SecretsManager';
-import type { ComputerUseState } from '../electron/windows/ComputerUseBridge';
+import type {
+  ComputerUseState,
+  ElevatedWindowBlockInfo
+} from '../electron/windows/ComputerUseBridge';
+import type {
+  ConfirmationDecision,
+  ConfirmationRequest
+} from '../electron/windows/riskClassifier';
 import { AudioEngine } from './audio/AudioEngine';
 import { ArtifactPanel } from './components/ArtifactPanel/ArtifactPanel';
 import { Avatar, type AvatarState } from './components/Avatar/Avatar';
+import { ConfirmationCard } from './components/ComputerUse/ConfirmationCard';
 import { SettingsModal, type SettingsTab } from './components/Settings/SettingsModal';
 
 async function collectMicrophoneContext(): Promise<DiagnosticsClientContext> {
@@ -97,6 +105,8 @@ export const App: React.FC = () => {
     lastError: null
   });
   const [computerUseBusy, setComputerUseBusy] = useState(false);
+  const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmationRequest | null>(null);
+  const [elevatedBlock, setElevatedBlock] = useState<ElevatedWindowBlockInfo | null>(null);
   const [thumbnailBoard, setThumbnailBoard] = useState<ThumbnailBoard>({
     nextNumber: 1,
     cards: []
@@ -211,6 +221,17 @@ export const App: React.FC = () => {
 
     const unsubComputerUse = window.astrogildo?.computerUse.onStateChange((next) => {
       setComputerUseState(next);
+      if (!next.enabled) {
+        setPendingConfirmation(null);
+      }
+    });
+
+    const unsubConfirmation = window.astrogildo?.computerUse.onConfirmation((req) => {
+      setPendingConfirmation(req);
+    });
+
+    const unsubElevatedBlock = window.astrogildo?.computerUse.onElevatedBlock((info) => {
+      setElevatedBlock(info);
     });
 
     return () => {
@@ -219,6 +240,8 @@ export const App: React.FC = () => {
       unsubAvatar?.();
       unsubArtifact?.();
       unsubComputerUse?.();
+      unsubConfirmation?.();
+      unsubElevatedBlock?.();
       void audioEngineRef.current?.stop();
     };
   }, []);
@@ -501,6 +524,31 @@ export const App: React.FC = () => {
     await window.astrogildo.thumbnails.exportPng(number);
   };
 
+  const handleRespondConfirmation = async (
+    requestId: string,
+    decision: ConfirmationDecision
+  ) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.computerUse.respondConfirmation(requestId, decision);
+    setPendingConfirmation(null);
+  };
+
+  const handleKillSwitch = async () => {
+    if (!window.astrogildo) {
+      return;
+    }
+    setComputerUseBusy(true);
+    try {
+      const next = await window.astrogildo.computerUse.kill();
+      setComputerUseState(next);
+      setPendingConfirmation(null);
+    } finally {
+      setComputerUseBusy(false);
+    }
+  };
+
   const hasAnyVoiceKey = secretsStatus.openai || secretsStatus.gemini;
   const activeRms =
     sessionState.avatarState === 'speaking'
@@ -583,10 +631,42 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="btn btn-danger"
-            onClick={() => void handleToggleComputerUse()}
+            onClick={() => void handleKillSwitch()}
             disabled={computerUseBusy}
+            data-testid="kill-switch-button"
           >
-            Desativar ComputerUseMode
+            KillSwitch (Shift+Esc)
+          </button>
+        </div>
+      ) : null}
+
+      {pendingConfirmation ? (
+        <ConfirmationCard
+          request={pendingConfirmation}
+          onRespond={(id, decision) => void handleRespondConfirmation(id, decision)}
+        />
+      ) : null}
+
+      {elevatedBlock ? (
+        <div
+          className="alert-banner elevated-block-banner"
+          role="alert"
+          data-testid="elevated-window-block-notice"
+        >
+          <div className="alert-banner-content">
+            <strong>ElevatedWindowBlock ({elevatedBlock.processName}):</strong>{' '}
+            <span>
+              {elevatedBlock.message} O isolamento UIPI do Windows impede que aplicativos em modo
+              Usuário Padrão controlem janelas elevadas; interaja manualmente com essa janela ou
+              feche-a para continuar.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setElevatedBlock(null)}
+          >
+            Dispensar
           </button>
         </div>
       ) : null}
