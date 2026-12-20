@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  globalShortcut,
   ipcMain,
   nativeTheme,
   session,
@@ -13,6 +14,7 @@ import {
   MIC_PRIVACY_SETTINGS_URI,
   type MicrophonePermissionStatus
 } from './diagnostics/DiagnosticsService';
+import { HotkeyManager } from './hotkeys/HotkeyManager';
 import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
 import { PersonalityManager } from './personalities/PersonalityManager';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
@@ -24,6 +26,7 @@ import { SessionStore } from './store/SessionStore';
 
 let mainWindow: BrowserWindow | null = null;
 let orchestrator: RealtimeOrchestrator | null = null;
+let hotkeyManager: HotkeyManager | null = null;
 
 function resolveAppDataDir(): string {
   return app.isPackaged
@@ -86,6 +89,7 @@ async function bootstrap(): Promise<void> {
   const personalityManager = new PersonalityManager(localStore.resolveSafePath('personalities'));
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
+  const initialSettings = await localStore.getSettings();
 
   orchestrator = new RealtimeOrchestrator({
     localStore,
@@ -93,6 +97,20 @@ async function bootstrap(): Promise<void> {
     secretsManager,
     personalityManager
   });
+
+  hotkeyManager = new HotkeyManager({
+    globalShortcut,
+    onPushToTalkDown: () => {
+      orchestrator?.handlePushToTalkDown();
+    },
+    onPushToTalkUp: () => {
+      orchestrator?.handlePushToTalkUp();
+    },
+    onToggleVoice: () => {
+      orchestrator?.toggleMute();
+    }
+  });
+  hotkeyManager.start(initialSettings.hotkeys);
 
   orchestrator.onStateChange((state) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -115,6 +133,12 @@ async function bootstrap(): Promise<void> {
 
   const diagnosticsService = new DiagnosticsService({
     secretsManager,
+    getGlobalHotkeyStatus: () =>
+      hotkeyManager?.getDiagnostic() ?? {
+        status: 'pending',
+        engine: 'uninitialized',
+        message: 'Aguardando inicialização do HotkeyManager (push_to_talk / toggle).'
+      },
     getMicAccessStatus: (): MicrophonePermissionStatus => {
       try {
         const status = systemPreferences.getMediaAccessStatus('microphone');
@@ -145,7 +169,13 @@ async function bootstrap(): Promise<void> {
     secretsManager,
     diagnosticsService,
     personalityManager,
-    orchestrator
+    orchestrator,
+    onSettingsUpdated: async (updated) => {
+      hotkeyManager?.updateHotkeys(updated.hotkeys);
+      if (orchestrator && orchestrator.getState().voiceInputMode !== updated.voiceInputMode) {
+        await orchestrator.setVoiceInputMode(updated.voiceInputMode);
+      }
+    }
   });
 
   mainWindow = createMainWindow();
@@ -162,6 +192,10 @@ app.whenReady().then(() => {
       mainWindow = createMainWindow();
     }
   });
+});
+
+app.on('will-quit', () => {
+  hotkeyManager?.stop();
 });
 
 app.on('window-all-closed', () => {

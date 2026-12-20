@@ -122,6 +122,7 @@ export const App: React.FC = () => {
     void loadInitialState();
 
     const unsubState = window.astrogildo?.session.onStateSync((next) => {
+      audioEngineRef.current?.setMuted(next.muted);
       setSessionState(next);
     });
     const unsubAvatar = window.astrogildo?.session.onAvatarState((avatarState: AvatarState) => {
@@ -420,6 +421,18 @@ export const App: React.FC = () => {
                 {personalities.find((p) => p.slug === settings?.personality)?.title ??
                   settings?.personality ??
                   'Equilibrado'}
+              </strong>
+            </div>
+            <div className="status-row">
+              <span>Toggle Voz</span>
+              <strong>{settings?.hotkeys.toggleVoice ?? 'Ctrl+Shift+Space'}</strong>
+            </div>
+            <div className="status-row">
+              <span>Atalho Global</span>
+              <strong>
+                {diagnostics?.globalHotkey.engine === 'globalShortcut'
+                  ? 'globalShortcut (fallback)'
+                  : diagnostics?.globalHotkey.engine ?? 'uninitialized'}
               </strong>
             </div>
           </div>

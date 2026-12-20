@@ -3,6 +3,7 @@ import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
 import { PersonalityManager } from '../personalities/PersonalityManager';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
+import type { AppSettings } from '../store/settingsSchema';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
@@ -40,6 +41,7 @@ export interface RegisterIpcDependencies {
   diagnosticsService: DiagnosticsService;
   personalityManager?: PersonalityManager;
   orchestrator?: RealtimeOrchestrator;
+  onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
 }
 
 function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.ZodTypeAny>(
@@ -65,7 +67,8 @@ export function registerIpcHandlers({
   secretsManager,
   diagnosticsService,
   personalityManager: providedPersonalityManager,
-  orchestrator
+  orchestrator,
+  onSettingsUpdated
 }: RegisterIpcDependencies): void {
   const personalityManager =
     providedPersonalityManager ??
@@ -89,6 +92,7 @@ export function registerIpcHandlers({
       if (patch.personality && orchestrator) {
         await orchestrator.applyPersonality(updated.personality);
       }
+      await onSettingsUpdated?.(updated);
       return updated;
     }
   );

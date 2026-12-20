@@ -287,6 +287,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <section className="settings-section">
           <h3 className="panel-heading">Atalhos Globais & Janela</h3>
+          {diagnostics?.globalHotkey.status === 'fallback' ? (
+            <p className="diag-description" role="status">
+              Modo degradado ativo ({diagnostics.globalHotkey.engine}): apenas o atalho de Toggle
+              funciona globalmente sem uiohook-napi.
+            </p>
+          ) : null}
           <div className="settings-grid">
             <label className="field">
               <span className="field-label">Push-to-Talk</span>
