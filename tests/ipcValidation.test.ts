@@ -226,4 +226,52 @@ describe('IPC Zod validation & handlers', () => {
       ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS, 'unexpected')
     ).rejects.toThrow();
   });
+
+  it('validates personalities:list, personalities:save, and personalities:delete with Zod and applies active changes', async () => {
+    expect(ipcMain.registeredChannels()).toEqual(
+      expect.arrayContaining([
+        IPC_CHANNELS.PERSONALITIES_LIST,
+        IPC_CHANNELS.PERSONALITIES_SAVE,
+        IPC_CHANNELS.PERSONALITIES_DELETE
+      ])
+    );
+
+    const initialList = (await ipcMain.invoke(IPC_CHANNELS.PERSONALITIES_LIST)) as Array<{
+      slug: string;
+    }>;
+    expect(initialList.map((p) => p.slug)).toEqual([
+      'default',
+      'grumpy',
+      'lazy',
+      'super-optimistic',
+      'sarcastic'
+    ]);
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.PERSONALITIES_SAVE, { slug: '../bad', content: '# Bad' })
+    ).rejects.toThrow();
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.PERSONALITIES_SAVE, { slug: 'default', content: '# Override' })
+    ).rejects.toThrow(/somente leitura/i);
+
+    const saved = await ipcMain.invoke(IPC_CHANNELS.PERSONALITIES_SAVE, {
+      slug: 'mentor',
+      content: '# Mentor\n\nExplique passo a passo.'
+    });
+    expect(saved).toMatchObject({
+      slug: 'mentor',
+      title: 'Mentor',
+      source: 'custom',
+      readOnly: false
+    });
+
+    // Select custom personality in settings, then delete it -> resets settings.personality to 'default'
+    await ipcMain.invoke(IPC_CHANNELS.SETTINGS_UPDATE, { personality: 'mentor' });
+    const delRes = await ipcMain.invoke(IPC_CHANNELS.PERSONALITIES_DELETE, { slug: 'mentor' });
+    expect(delRes).toEqual({ slug: 'mentor', deleted: true });
+
+    const settingsAfterDelete = await ipcMain.invoke(IPC_CHANNELS.SETTINGS_GET);
+    expect(settingsAfterDelete).toMatchObject({ personality: 'default' });
+  });
 });

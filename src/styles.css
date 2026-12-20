@@ -459,3 +459,61 @@ body,
   display: flex;
   justify-content: flex-start;
 }
+
+/* Personalities Tab */
+.personalities-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.personalities-layout {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 14px;
+  min-height: 280px;
+}
+
+.personalities-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.personality-item {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.personality-item.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.personality-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.personality-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.personality-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+  min-height: 180px;
+}

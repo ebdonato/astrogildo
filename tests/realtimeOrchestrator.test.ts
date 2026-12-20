@@ -256,4 +256,91 @@ describe('RealtimeOrchestrator', () => {
 
     await orchestrator.stopSession();
   });
+
+  it('composes layered Personality prompt on startSession and sends immediate session.update on OpenAI when personality changes', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-live-test\n'
+    );
+    await localStore.updateSettings({ personality: 'sarcastic' });
+
+    let socket!: MockWebSocket;
+    const adapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapter
+    });
+
+    await orchestrator.startSession();
+
+    const initialUpdates = socket.sent
+      .map((s) => JSON.parse(s))
+      .filter((m) => m.type === 'session.update');
+    expect(initialUpdates).toHaveLength(1);
+    expect(initialUpdates[0].session.instructions).toContain('CAMADA 1: REGRAS BASE IMUTÁVEIS');
+    expect(initialUpdates[0].session.instructions).toContain('Sarcástico');
+
+    await orchestrator.applyPersonality('grumpy');
+
+    const allUpdates = socket.sent
+      .map((s) => JSON.parse(s))
+      .filter((m) => m.type === 'session.update');
+    expect(allUpdates).toHaveLength(2);
+    expect(allUpdates[1].session.instructions).toContain('CAMADA 1: REGRAS BASE IMUTÁVEIS');
+    expect(allUpdates[1].session.instructions).toContain('Rabugento');
+
+    await orchestrator.stopSession();
+  });
+
+  it('performs transparent reconnect preserving context on Gemini Live when personality changes', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-live-test\n'
+    );
+
+    const geminiReconnectCalls: Array<{ instructions: string; sessionContext: string }> = [];
+    let socket!: MockWebSocket;
+    const adapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapter,
+      onGeminiPersonalityReconnect: async (payload) => {
+        geminiReconnectCalls.push(payload);
+      }
+    });
+
+    const port = new MockMessagePort();
+    orchestrator.attachAudioPort(port);
+    await orchestrator.startSession();
+    await orchestrator.sendText('Qual o status do projeto?');
+
+    // Simulate active Gemini provider session
+    const internalSession = (orchestrator as unknown as { state: { session: { provider: string } } }).state.session;
+    internalSession.provider = 'gemini';
+
+    await orchestrator.applyPersonality('super-optimistic');
+
+    expect(geminiReconnectCalls).toHaveLength(1);
+    expect(geminiReconnectCalls[0].instructions).toContain('Super Otimista');
+    expect(geminiReconnectCalls[0].sessionContext).toContain('Qual o status do projeto?');
+    expect(port.posted).toContainEqual({ type: 'clearPlaybackBuffer' });
+
+    await orchestrator.stopSession();
+  });
 });

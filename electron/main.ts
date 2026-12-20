@@ -14,6 +14,7 @@ import {
   type MicrophonePermissionStatus
 } from './diagnostics/DiagnosticsService';
 import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
+import { PersonalityManager } from './personalities/PersonalityManager';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
 import { buildCspHeader } from './security/csp';
 import { getMainWindowWebPreferences } from './security/windowConfig';
@@ -82,13 +83,15 @@ async function bootstrap(): Promise<void> {
 
   const localStore = new LocalStore(resolveAppDataDir());
   const sessionStore = new SessionStore(localStore);
+  const personalityManager = new PersonalityManager(localStore.resolveSafePath('personalities'));
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
 
   orchestrator = new RealtimeOrchestrator({
     localStore,
     sessionStore,
-    secretsManager
+    secretsManager,
+    personalityManager
   });
 
   orchestrator.onStateChange((state) => {
@@ -141,6 +144,7 @@ async function bootstrap(): Promise<void> {
     localStore,
     secretsManager,
     diagnosticsService,
+    personalityManager,
     orchestrator
   });
 

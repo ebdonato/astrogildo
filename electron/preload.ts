@@ -3,15 +3,20 @@ import {
   AppSettingsPatchSchema,
   DiagnosticsClientContextSchema,
   IPC_CHANNELS,
+  PersonalitiesDeleteArgsSchema,
+  PersonalitiesSaveArgsSchema,
   SessionSendTextArgsSchema,
   VoiceSetModeArgsSchema,
   VoiceSetMutedArgsSchema,
   type AppSettings,
   type AppSettingsPatch,
   type AvatarState,
+  type DeletePersonalityResult,
   type DiagnosticsClientContext,
   type EnvironmentDiagnosticReport,
   type OpenMicSettingsResult,
+  type Personality,
+  type SavePersonalityInput,
   type SessionRuntimeState
 } from './ipc/schemas';
 import type { VoiceInputMode } from './realtime/OpenAIRealtimeAdapter';
@@ -44,6 +49,11 @@ export interface AstrogildoApi {
   diagnostics: {
     run: (clientContext?: DiagnosticsClientContext) => Promise<EnvironmentDiagnosticReport>;
     openMicSettings: () => Promise<OpenMicSettingsResult>;
+  };
+  personalities: {
+    list: () => Promise<Personality[]>;
+    save: (input: SavePersonalityInput) => Promise<Personality>;
+    delete: (slug: string) => Promise<DeletePersonalityResult>;
   };
 }
 
@@ -106,6 +116,17 @@ const api: AstrogildoApi = {
       return ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN, validated);
     },
     openMicSettings: () => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS)
+  },
+  personalities: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.PERSONALITIES_LIST),
+    save: (input: SavePersonalityInput) => {
+      const [payload] = PersonalitiesSaveArgsSchema.parse([input]);
+      return ipcRenderer.invoke(IPC_CHANNELS.PERSONALITIES_SAVE, payload);
+    },
+    delete: (slug: string) => {
+      const [payload] = PersonalitiesDeleteArgsSchema.parse([{ slug }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.PERSONALITIES_DELETE, payload);
+    }
   }
 };
 

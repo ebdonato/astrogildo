@@ -9,6 +9,8 @@ import {
   type SessionRecord
 } from '../store/SessionStore';
 import { VoiceInputModeSchema } from '../store/settingsSchema';
+import { BUILTIN_PRESETS, PersonalityManager } from '../personalities/PersonalityManager';
+import { composeSystemPrompt } from '../personalities/promptComposer';
 import {
   OpenAIRealtimeAdapter,
   type RealtimeAdapterEvent,
@@ -52,6 +54,11 @@ export interface RealtimeOrchestratorOptions {
   sessionStore: SessionStore;
   secretsManager: SecretsManager;
   adapter?: OpenAIRealtimeAdapter;
+  personalityManager?: PersonalityManager;
+  onGeminiPersonalityReconnect?: (payload: {
+    instructions: string;
+    sessionContext: string;
+  }) => Promise<void>;
 }
 
 const DEFAULT_OPENAI_REALTIME_MODEL = 'gpt-4o-realtime-preview';
@@ -66,6 +73,11 @@ export class RealtimeOrchestrator {
   private readonly sessionStore: SessionStore;
   private readonly secretsManager: SecretsManager;
   private readonly adapter: OpenAIRealtimeAdapter;
+  private readonly personalityManager: PersonalityManager;
+  private readonly onGeminiPersonalityReconnect?: (payload: {
+    instructions: string;
+    sessionContext: string;
+  }) => Promise<void>;
 
   private audioPort: MessagePortLike | null = null;
   private stateListeners = new Set<(state: SessionRuntimeState) => void>();
@@ -89,6 +101,10 @@ export class RealtimeOrchestrator {
     this.sessionStore = options.sessionStore;
     this.secretsManager = options.secretsManager;
     this.adapter = options.adapter ?? new OpenAIRealtimeAdapter();
+    this.personalityManager =
+      options.personalityManager ??
+      new PersonalityManager(this.localStore.resolveSafePath('personalities'));
+    this.onGeminiPersonalityReconnect = options.onGeminiPersonalityReconnect;
 
     this.adapter.onEvent((event) => {
       this.handleAdapterEvent(event);
@@ -178,10 +194,12 @@ export class RealtimeOrchestrator {
     this.emitState();
 
     try {
+      const instructions = await this.buildLayeredInstructions(settings.personality);
       await this.adapter.connect({
         apiKey,
         model,
-        voiceInputMode: settings.voiceInputMode
+        voiceInputMode: settings.voiceInputMode,
+        instructions
       });
       await this.persistCurrentSession(settings.sessionRetentionCount);
       this.setAvatarState(this.state.muted ? 'idle' : 'listening');
@@ -284,6 +302,55 @@ export class RealtimeOrchestrator {
     }
     this.emitState();
     return this.getState();
+  }
+
+  /**
+   * Applies the active (or specified) Personality immediately to an active Session:
+   * sends `session.update` on OpenAI Realtime or performs transparent reconnect on Gemini Live.
+   */
+  async applyPersonality(slug?: string): Promise<SessionRuntimeState> {
+    if (!this.state.active || !this.state.session) {
+      return this.getState();
+    }
+
+    const targetSlug = slug ?? (await this.localStore.getSettings()).personality;
+    const sessionContext = this.buildSessionContextSummary();
+    const instructions = await this.buildLayeredInstructions(targetSlug, sessionContext);
+
+    if (this.state.session.provider === 'openai' && this.adapter.isConnected()) {
+      this.adapter.sendSessionUpdate({
+        voiceInputMode: this.state.voiceInputMode,
+        instructions
+      });
+    } else if (this.state.session.provider === 'gemini') {
+      this.assistantSpeaking = false;
+      this.sendClearPlaybackBuffer();
+      if (this.onGeminiPersonalityReconnect) {
+        await this.onGeminiPersonalityReconnect({ instructions, sessionContext });
+      }
+    }
+
+    return this.getState();
+  }
+
+  private async buildLayeredInstructions(slug: string, sessionContext?: string): Promise<string> {
+    let personality = await this.personalityManager.get(slug).catch(() => null);
+    if (!personality) {
+      personality =
+        (await this.personalityManager.get('default').catch(() => null)) ?? BUILTIN_PRESETS[0];
+    }
+    return composeSystemPrompt({ personality, sessionContext });
+  }
+
+  private buildSessionContextSummary(): string {
+    const messages = this.state.session?.messages ?? [];
+    if (messages.length === 0) {
+      return '';
+    }
+    return messages
+      .slice(-8)
+      .map((m) => `${m.role}: ${m.text}`)
+      .join('\n');
   }
 
   commitPushToTalk(): void {
