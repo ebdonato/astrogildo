@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactStore } from '../electron/store/ArtifactStore';
 import { LocalStore } from '../electron/store/LocalStore';
 import { NotesRecordsStore } from '../electron/store/NotesRecordsStore';
@@ -13,6 +13,7 @@ import {
   OpenAIRealtimeAdapter,
   type WebSocketLike
 } from '../electron/realtime/OpenAIRealtimeAdapter';
+import { GeminiLiveAdapter } from '../electron/realtime/GeminiLiveAdapter';
 import {
   RealtimeOrchestrator,
   type AvatarState,
@@ -191,6 +192,7 @@ describe('RealtimeOrchestrator', () => {
     orchestrator.attachAudioPort(port);
     expect(port.started).toBe(true);
 
+    await localStore.updateSettings({ voiceInputMode: 'toggle' });
     await orchestrator.startSession();
 
     // Renderer -> Main PCM16 audio
@@ -290,7 +292,7 @@ describe('RealtimeOrchestrator', () => {
     orchestrator.onAvatarStateChange((s) => avatarStates.push(s));
 
     await orchestrator.startSession();
-    expect(orchestrator.getState().avatarState).toBe('listening');
+    expect(orchestrator.getState().avatarState).toBe('idle');
 
     socket.simulateServerMessage({
       type: 'response.function_call_arguments.done',
@@ -311,7 +313,7 @@ describe('RealtimeOrchestrator', () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     expect(avatarStates).toContain('working');
-    expect(orchestrator.getState().avatarState).toBe('listening');
+    expect(orchestrator.getState().avatarState).toBe('idle');
     expect(orchestrator.getState().session?.artifactIds).toContain('menu-1');
 
     const sentToolOutputs = socket.sent
@@ -325,6 +327,236 @@ describe('RealtimeOrchestrator', () => {
       optionId: 'opt-a'
     });
     expect(afterMenu.session?.messages.some((m) => m.text === 'Escolho a opção A')).toBe(true);
+
+    await orchestrator.stopSession();
+  });
+
+  it('gates audio in push_to_talk mode, keeps 250ms tail on keyup, then commits turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const { localStore, sessionStore, secretsManager } = await setupEnv(
+        'OPENAI_API_KEY=sk-live-test\n'
+      );
+
+      let socket!: MockWebSocket;
+      const adapter = new OpenAIRealtimeAdapter({
+        webSocketFactory: (url, headers) => {
+          socket = new MockWebSocket(url, headers);
+          queueMicrotask(() => socket.simulateOpen());
+          return socket;
+        }
+      });
+
+      const orchestrator = new RealtimeOrchestrator({
+        localStore,
+        sessionStore,
+        secretsManager,
+        adapter
+      });
+
+      const port = new MockMessagePort();
+      orchestrator.attachAudioPort(port);
+      await orchestrator.startSession();
+
+      // Server VAD must be disabled in push_to_talk mode
+      const sessionUpdate = socket.sent
+        .map((s) => JSON.parse(s))
+        .find((m) => m.type === 'session.update');
+      expect(sessionUpdate?.session?.turn_detection).toBeNull();
+
+      // Audio before PTT keydown is dropped
+      port.simulateIncoming(new Int16Array([10, 20]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(0);
+
+      // Press PTT -> audio is forwarded and avatar becomes listening
+      orchestrator.handlePushToTalkDown();
+      expect(orchestrator.getState().avatarState).toBe('listening');
+      port.simulateIncoming(new Int16Array([30, 40]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(1);
+
+      // Release PTT -> audio continues during 250ms tail
+      orchestrator.handlePushToTalkUp();
+      vi.advanceTimersByTime(100);
+      port.simulateIncoming(new Int16Array([50, 60]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(2);
+
+      // Before 250ms, no commit yet
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.commit')
+      ).toHaveLength(0);
+
+      // At 250ms, commit + response.create are sent and subsequent audio is gated
+      vi.advanceTimersByTime(150);
+      const sentTypes = socket.sent.map((s) => JSON.parse(s).type);
+      expect(sentTypes).toContain('input_audio_buffer.commit');
+      expect(sentTypes).toContain('response.create');
+
+      port.simulateIncoming(new Int16Array([70, 80]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(2);
+
+      await orchestrator.stopSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enables server VAD and toggles mute in toggle mode', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-live-test\n'
+    );
+
+    let socket!: MockWebSocket;
+    const adapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapter
+    });
+
+    await localStore.updateSettings({ voiceInputMode: 'toggle' });
+    await orchestrator.startSession();
+
+    const sessionUpdate = socket.sent
+      .map((s) => JSON.parse(s))
+      .find((m) => m.type === 'session.update');
+    expect(sessionUpdate?.session?.turn_detection).toEqual({ type: 'server_vad' });
+    expect(orchestrator.getState().muted).toBe(false);
+
+    const mutedState = orchestrator.toggleMute();
+    expect(mutedState.muted).toBe(true);
+    expect(mutedState.avatarState).toBe('idle');
+
+    const unmutedState = orchestrator.toggleMute();
+    expect(unmutedState.muted).toBe(false);
+    expect(unmutedState.avatarState).toBe('listening');
+
+    await orchestrator.stopSession();
+  });
+
+  it('starts session with Gemini Live when voice provider is gemini', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'GEMINI_API_KEY=AIza-test\nGEMINI_LIVE_MODEL=gemini-2.0-flash-live-001\n'
+    );
+    await localStore.updateSettings({ providers: { voice: 'gemini' } });
+
+    let geminiSocket!: MockWebSocket;
+    const geminiAdapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        geminiSocket = new MockWebSocket(url, headers);
+        queueMicrotask(() => geminiSocket.simulateOpen());
+        return geminiSocket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapters: { gemini: geminiAdapter }
+    });
+
+    const state = await orchestrator.startSession();
+    expect(state.active).toBe(true);
+    expect(state.session?.provider).toBe('gemini');
+    expect(state.session?.model).toBe('gemini-2.0-flash-live-001');
+    expect(geminiSocket.headers['x-goog-api-key']).toBe('AIza-test');
+
+    await orchestrator.stopSession();
+  });
+
+  it('switches voice provider openai -> gemini -> openai at runtime preserving Session history, clearing playback, and injecting context summary', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-test\nGEMINI_API_KEY=AIza-test\n'
+    );
+
+    let openaiSocket!: MockWebSocket;
+    let geminiSocket!: MockWebSocket;
+
+    const openaiAdapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        openaiSocket = new MockWebSocket(url, headers);
+        queueMicrotask(() => openaiSocket.simulateOpen());
+        return openaiSocket;
+      }
+    });
+
+    const geminiAdapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        geminiSocket = new MockWebSocket(url, headers);
+        queueMicrotask(() => geminiSocket.simulateOpen());
+        return geminiSocket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapters: {
+        openai: openaiAdapter,
+        gemini: geminiAdapter
+      }
+    });
+
+    const port = new MockMessagePort();
+    orchestrator.attachAudioPort(port);
+
+    const started = await orchestrator.startSession();
+    const originalSessionId = started.session!.id;
+
+    await orchestrator.sendText('Crie um resumo sobre TypeScript');
+    openaiSocket.simulateServerMessage({
+      type: 'response.audio_transcript.done',
+      transcript: 'TypeScript adiciona tipagem estática ao JavaScript.'
+    });
+    openaiSocket.simulateServerMessage({ type: 'response.done' });
+
+    // Switch to Gemini during active session
+    const switchedToGemini = await orchestrator.switchVoiceProvider('gemini');
+
+    expect(openaiSocket.readyState).toBe(3); // previous socket closed
+    expect(port.posted).toContainEqual({ type: 'clearPlaybackBuffer' });
+    expect(switchedToGemini.active).toBe(true);
+    expect(switchedToGemini.session?.id).toBe(originalSessionId);
+    expect(switchedToGemini.session?.provider).toBe('gemini');
+    expect(switchedToGemini.session?.messages).toHaveLength(2);
+
+    const geminiSetup = JSON.parse(geminiSocket.sent[0]);
+    const setupInstructions = geminiSetup.setup.systemInstruction.parts[0].text as string;
+    expect(setupInstructions).toContain('Crie um resumo sobre TypeScript');
+    expect(setupInstructions).toContain('TypeScript adiciona tipagem estática ao JavaScript.');
+
+    // Continue session on Gemini
+    await orchestrator.sendText('E sobre Zod?');
+    const geminiTextMsg = JSON.parse(geminiSocket.sent[1]);
+    expect(geminiTextMsg.clientContent.turns[0].parts[0].text).toBe('E sobre Zod?');
+
+    // Switch back to OpenAI
+    const switchedToOpenAI = await orchestrator.switchVoiceProvider('openai');
+    expect(geminiSocket.readyState).toBe(3);
+    expect(switchedToOpenAI.active).toBe(true);
+    expect(switchedToOpenAI.session?.id).toBe(originalSessionId);
+    expect(switchedToOpenAI.session?.provider).toBe('openai');
+    expect(switchedToOpenAI.session?.messages).toHaveLength(3);
+
+    const openaiReconnectUpdate = JSON.parse(openaiSocket.sent[0]);
+    expect(openaiReconnectUpdate.session.instructions).toContain('E sobre Zod?');
 
     await orchestrator.stopSession();
   });

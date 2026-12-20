@@ -4,6 +4,7 @@ import { ArtifactStore } from '../store/ArtifactStore';
 import { LocalStore } from '../store/LocalStore';
 import { NotesRecordsStore } from '../store/NotesRecordsStore';
 import { SecretsManager } from '../store/SecretsManager';
+import type { AppSettings } from '../store/settingsSchema';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
@@ -48,6 +49,7 @@ export interface RegisterIpcDependencies {
   orchestrator?: RealtimeOrchestrator;
   artifactStore?: ArtifactStore;
   notesRecordsStore?: NotesRecordsStore;
+  onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
 }
 
 function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.ZodTypeAny>(
@@ -74,7 +76,8 @@ export function registerIpcHandlers({
   diagnosticsService,
   orchestrator,
   artifactStore,
-  notesRecordsStore
+  notesRecordsStore,
+  onSettingsUpdated
 }: RegisterIpcDependencies): void {
   registerValidatedChannel(
     ipcMain,
@@ -89,7 +92,22 @@ export function registerIpcHandlers({
     IPC_CHANNELS.SETTINGS_UPDATE,
     SettingsUpdateArgsSchema,
     AppSettingsSchema,
-    ([patch]) => localStore.updateSettings(patch)
+    async ([patch]) => {
+      const updated = await localStore.updateSettings(patch);
+      if (orchestrator) {
+        const current = orchestrator.getState();
+        if (
+          current.active &&
+          current.session &&
+          patch.providers?.voice &&
+          current.session.provider !== updated.providers.voice
+        ) {
+          await orchestrator.switchVoiceProvider(updated.providers.voice);
+        }
+      }
+      await onSettingsUpdated?.(updated);
+      return updated;
+    }
   );
 
   registerValidatedChannel(

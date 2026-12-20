@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { ArtifactStore } from '../store/ArtifactStore';
+import { PushToTalkStateMachine } from '../hotkeys/PushToTalkStateMachine';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
 import {
@@ -9,13 +10,18 @@ import {
   type SessionMessage,
   type SessionRecord
 } from '../store/SessionStore';
-import { VoiceInputModeSchema } from '../store/settingsSchema';
+import { VoiceInputModeSchema, type AppSettings } from '../store/settingsSchema';
 import { ToolRouter } from '../tools/ToolRouter';
+import { GeminiLiveAdapter } from './GeminiLiveAdapter';
+import { OpenAIRealtimeAdapter } from './OpenAIRealtimeAdapter';
 import {
-  OpenAIRealtimeAdapter,
+  DEFAULT_REALTIME_INSTRUCTIONS,
+  type RealtimeAdapter,
   type RealtimeAdapterEvent,
   type VoiceInputMode
-} from './OpenAIRealtimeAdapter';
+} from './RealtimeAdapter';
+
+export type VoiceProvider = 'openai' | 'gemini';
 
 export const AvatarStateSchema = z.enum([
   'idle',
@@ -53,23 +59,51 @@ export interface RealtimeOrchestratorOptions {
   localStore: LocalStore;
   sessionStore: SessionStore;
   secretsManager: SecretsManager;
-  adapter?: OpenAIRealtimeAdapter;
+  adapter?: RealtimeAdapter;
+  adapters?: Partial<Record<VoiceProvider, RealtimeAdapter>>;
   toolRouter?: ToolRouter;
   artifactStore?: ArtifactStore;
 }
 
 const DEFAULT_OPENAI_REALTIME_MODEL = 'gpt-4o-realtime-preview';
+const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-2.0-flash-live-001';
+
+function buildReconnectContextSummary(session: SessionRecord): string {
+  const recentMessages = session.messages.slice(-10);
+  if (recentMessages.length === 0 && session.artifactIds.length === 0) {
+    return DEFAULT_REALTIME_INSTRUCTIONS;
+  }
+
+  const lines: string[] = [
+    DEFAULT_REALTIME_INSTRUCTIONS,
+    '',
+    'Resumo do contexto recente da Session (mantido após troca de provedor):'
+  ];
+
+  for (const msg of recentMessages) {
+    const speaker =
+      msg.role === 'user' ? 'Usuário' : msg.role === 'assistant' ? 'Astrogildo' : 'Sistema';
+    lines.push(`- ${speaker} (${msg.modality}): ${msg.text}`);
+  }
+
+  if (session.artifactIds.length > 0) {
+    lines.push(`- Artifacts produzidos nesta Session: ${session.artifactIds.join(', ')}`);
+  }
+
+  return lines.join('\n');
+}
 
 /**
  * Coordinates the active voice/text Session in the Electron Main process,
- * managing the OpenAI Realtime WebSocket proxy, MessageChannelMain audio port,
+ * managing the unified Realtime WebSocket proxy (OpenAI & Gemini), MessageChannelMain audio port,
  * AvatarState transitions, and SessionStore persistence.
  */
 export class RealtimeOrchestrator {
   private readonly localStore: LocalStore;
   private readonly sessionStore: SessionStore;
   private readonly secretsManager: SecretsManager;
-  private readonly adapter: OpenAIRealtimeAdapter;
+  private readonly adapters: Record<VoiceProvider, RealtimeAdapter>;
+  private activeAdapter: RealtimeAdapter;
   private readonly toolRouter?: ToolRouter;
   private readonly artifactStore?: ArtifactStore;
 
@@ -91,18 +125,44 @@ export class RealtimeOrchestrator {
   private activeToolCount = 0;
   private preWorkingAvatarState: AvatarState = 'idle';
   private persistQueue: Promise<void> = Promise.resolve();
+  private readonly pttStateMachine: PushToTalkStateMachine;
 
   constructor(options: RealtimeOrchestratorOptions) {
     this.localStore = options.localStore;
     this.sessionStore = options.sessionStore;
     this.secretsManager = options.secretsManager;
-    this.adapter = options.adapter ?? new OpenAIRealtimeAdapter();
     this.toolRouter = options.toolRouter;
     this.artifactStore = options.artifactStore;
-
-    this.adapter.onEvent((event) => {
-      this.handleAdapterEvent(event);
+    this.adapters = {
+      openai: options.adapters?.openai ?? options.adapter ?? new OpenAIRealtimeAdapter(),
+      gemini: options.adapters?.gemini ?? new GeminiLiveAdapter()
+    };
+    this.activeAdapter = this.adapters.openai;
+    this.pttStateMachine = new PushToTalkStateMachine({
+      onTransmitStart: () => {
+        if (!this.state.active || this.state.muted || this.state.voiceInputMode !== 'push_to_talk') {
+          return;
+        }
+        if (this.assistantSpeaking) {
+          this.assistantSpeaking = false;
+          this.activeAdapter.cancelResponse();
+          this.sendClearPlaybackBuffer();
+        }
+        this.setAvatarState('listening');
+      },
+      onCommitTurn: () => {
+        this.commitPushToTalk();
+      }
     });
+
+    for (const adapter of Object.values(this.adapters)) {
+      adapter.onEvent((event) => {
+        if (adapter !== this.activeAdapter) {
+          return;
+        }
+        this.handleAdapterEvent(event);
+      });
+    }
   }
 
   getState(): SessionRuntimeState {
@@ -138,7 +198,59 @@ export class RealtimeOrchestrator {
     if (!this.state.active || this.state.muted) {
       return;
     }
-    this.adapter.appendAudio(pcm16);
+    if (this.state.voiceInputMode === 'push_to_talk' && !this.pttStateMachine.isTransmitting()) {
+      return;
+    }
+    this.activeAdapter.appendAudio(pcm16);
+  }
+
+  private resolveProviderCredentials(
+    provider: VoiceProvider,
+    settings: AppSettings
+  ): { keyName: 'OPENAI_API_KEY' | 'GEMINI_API_KEY'; apiKey: string | undefined; model: string } {
+    const envModels = this.secretsManager.getModelOverrides();
+    if (provider === 'gemini') {
+      return {
+        keyName: 'GEMINI_API_KEY',
+        apiKey: this.secretsManager.getSecret('GEMINI_API_KEY'),
+        model:
+          settings.models.geminiLive ||
+          envModels.geminiLive ||
+          process.env.GEMINI_LIVE_MODEL ||
+          DEFAULT_GEMINI_LIVE_MODEL
+      };
+    }
+
+    return {
+      keyName: 'OPENAI_API_KEY',
+      apiKey: this.secretsManager.getSecret('OPENAI_API_KEY'),
+      model:
+        settings.models.openaiRealtime ||
+        envModels.openaiRealtime ||
+        process.env.OPENAI_REALTIME_MODEL ||
+        DEFAULT_OPENAI_REALTIME_MODEL
+    };
+  }
+
+  handlePushToTalkDown(): void {
+    if (!this.state.active || this.state.muted || this.state.voiceInputMode !== 'push_to_talk') {
+      return;
+    }
+    this.pttStateMachine.press();
+  }
+
+  handlePushToTalkUp(): void {
+    if (this.state.voiceInputMode !== 'push_to_talk') {
+      return;
+    }
+    this.pttStateMachine.release();
+  }
+
+  toggleMute(): SessionRuntimeState {
+    if (!this.state.active) {
+      return this.getState();
+    }
+    return this.setMuted(!this.state.muted);
   }
 
   async startSession(): Promise<SessionRuntimeState> {
@@ -146,34 +258,33 @@ export class RealtimeOrchestrator {
       return this.getState();
     }
 
-    const apiKey = this.secretsManager.getSecret('OPENAI_API_KEY');
+    const settings = await this.localStore.getSettings();
+    const provider = settings.providers.voice;
+    const { keyName, apiKey, model } = this.resolveProviderCredentials(provider, settings);
+
     if (!apiKey) {
+      const errorMessage = `${keyName} não configurada em .env.local.`;
       this.state = {
         ...this.state,
         active: false,
-        errorMessage: 'OPENAI_API_KEY não configurada em .env.local.'
+        errorMessage
       };
       this.setAvatarState('error');
-      throw new Error('OPENAI_API_KEY não configurada em .env.local.');
+      throw new Error(errorMessage);
     }
-
-    const settings = await this.localStore.getSettings();
-    const envModels = this.secretsManager.getModelOverrides();
-    const model =
-      settings.models.openaiRealtime ||
-      envModels.openaiRealtime ||
-      process.env.OPENAI_REALTIME_MODEL ||
-      DEFAULT_OPENAI_REALTIME_MODEL;
 
     const sessionId = `sess-${crypto.randomUUID()}`;
     const newSession: SessionRecord = {
       id: sessionId,
-      provider: 'openai',
+      provider,
       model,
       startedAt: new Date().toISOString(),
       messages: [],
       artifactIds: []
     };
+
+    const adapter = this.adapters[provider];
+    this.activeAdapter = adapter;
 
     this.state = {
       ...this.state,
@@ -188,14 +299,81 @@ export class RealtimeOrchestrator {
     this.emitState();
 
     try {
-      await this.adapter.connect({
+      await adapter.connect({
         apiKey,
         model,
         voiceInputMode: settings.voiceInputMode,
         tools: this.toolRouter?.getToolDefinitions() as unknown as Array<Record<string, unknown>>
       });
       await this.persistCurrentSession(settings.sessionRetentionCount);
+      this.setAvatarState(this.resolveReadyAvatarState());
+      return this.getState();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.state = {
+        ...this.state,
+        active: false,
+        errorMessage: message
+      };
+      this.setAvatarState('error');
+      throw error;
+    }
+  }
+
+  async switchVoiceProvider(nextProvider: VoiceProvider): Promise<SessionRuntimeState> {
+    if (!this.state.active || !this.state.session) {
+      return this.getState();
+    }
+    if (this.state.session.provider === nextProvider && this.activeAdapter.isConnected()) {
+      return this.getState();
+    }
+
+    const settings = await this.localStore.getSettings();
+    const { keyName, apiKey, model } = this.resolveProviderCredentials(nextProvider, settings);
+    if (!apiKey) {
+      throw new Error(`${keyName} não configurada em .env.local.`);
+    }
+
+    const currentSession = this.state.session;
+    const instructions = buildReconnectContextSummary(currentSession);
+    const previousAdapter = this.activeAdapter;
+    const nextAdapter = this.adapters[nextProvider];
+
+    // Update activeAdapter before disconnecting so the old socket's `closed` event is ignored.
+    this.activeAdapter = nextAdapter;
+    previousAdapter.disconnect();
+
+    this.assistantSpeaking = false;
+    this.sendClearPlaybackBuffer();
+
+    this.state = {
+      ...this.state,
+      avatarState: 'thinking',
+      errorMessage: null,
+      streamingAssistantText: ''
+    };
+    this.emitState();
+
+    try {
+      await nextAdapter.connect({
+        apiKey,
+        model,
+        voiceInputMode: this.state.voiceInputMode,
+        instructions
+      });
+
+      const activeSession = this.state.session ?? currentSession;
+      this.state = {
+        ...this.state,
+        session: {
+          ...activeSession,
+          provider: nextProvider,
+          model
+        }
+      };
+      await this.persistCurrentSession(settings.sessionRetentionCount);
       this.setAvatarState(this.state.muted ? 'idle' : 'listening');
+      this.emitState();
       return this.getState();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -210,7 +388,8 @@ export class RealtimeOrchestrator {
   }
 
   async stopSession(): Promise<SessionRuntimeState> {
-    this.adapter.disconnect();
+    this.pttStateMachine.reset();
+    this.activeAdapter.disconnect();
     this.assistantSpeaking = false;
     this.sendClearPlaybackBuffer();
 
@@ -261,7 +440,7 @@ export class RealtimeOrchestrator {
     });
 
     this.setAvatarState('thinking');
-    this.adapter.sendText(trimmed);
+    this.activeAdapter.sendText(trimmed);
 
     const settings = await this.localStore.getSettings();
     await this.persistCurrentSession(settings.sessionRetentionCount);
@@ -269,6 +448,9 @@ export class RealtimeOrchestrator {
   }
 
   setMuted(muted: boolean): SessionRuntimeState {
+    if (muted) {
+      this.pttStateMachine.reset();
+    }
     this.state = {
       ...this.state,
       muted
@@ -277,7 +459,7 @@ export class RealtimeOrchestrator {
       if (muted) {
         this.setAvatarState(this.assistantSpeaking ? 'speaking' : 'idle');
       } else if (!this.assistantSpeaking) {
-        this.setAvatarState('listening');
+        this.setAvatarState(this.resolveReadyAvatarState());
       }
     }
     this.emitState();
@@ -285,13 +467,17 @@ export class RealtimeOrchestrator {
   }
 
   async setVoiceInputMode(mode: VoiceInputMode): Promise<SessionRuntimeState> {
+    this.pttStateMachine.reset();
     const updated = await this.localStore.updateSettings({ voiceInputMode: mode });
     this.state = {
       ...this.state,
       voiceInputMode: updated.voiceInputMode
     };
-    if (this.state.active && this.adapter.isConnected()) {
-      this.adapter.sendSessionUpdate({ voiceInputMode: updated.voiceInputMode });
+    if (this.state.active && this.activeAdapter.isConnected()) {
+      this.activeAdapter.sendSessionUpdate({ voiceInputMode: updated.voiceInputMode });
+    }
+    if (this.state.active && !this.assistantSpeaking) {
+      this.setAvatarState(this.resolveReadyAvatarState());
     }
     this.emitState();
     return this.getState();
@@ -302,7 +488,7 @@ export class RealtimeOrchestrator {
       return;
     }
     this.setAvatarState('thinking');
-    this.adapter.commitAudioAndRespond();
+    this.activeAdapter.commitAudioAndRespond();
   }
 
   setWorkingState(working: boolean): void {
@@ -386,13 +572,13 @@ export class RealtimeOrchestrator {
     switch (event.type) {
       case 'ready':
         if (this.state.active && !this.assistantSpeaking) {
-          this.setAvatarState(this.state.muted ? 'idle' : 'listening');
+          this.setAvatarState(this.resolveReadyAvatarState());
         }
         break;
       case 'speech_started':
         if (this.assistantSpeaking) {
           this.assistantSpeaking = false;
-          this.adapter.cancelResponse();
+          this.activeAdapter.cancelResponse();
           this.sendClearPlaybackBuffer();
         }
         if (this.state.active) {
@@ -462,7 +648,7 @@ export class RealtimeOrchestrator {
       case 'response_done':
         this.assistantSpeaking = false;
         if (this.state.active) {
-          this.setAvatarState(this.state.muted ? 'idle' : 'listening');
+          this.setAvatarState(this.resolveReadyAvatarState());
         }
         break;
       case 'error':
@@ -490,7 +676,7 @@ export class RealtimeOrchestrator {
 
   private async handleToolCall(callId: string, name: string, args: unknown): Promise<void> {
     if (!this.toolRouter) {
-      this.adapter.sendToolResult(callId, {
+      this.activeAdapter.sendToolResult?.(callId, {
         ok: false,
         error: 'ToolRouter is not configured.'
       });
@@ -516,7 +702,7 @@ export class RealtimeOrchestrator {
         this.recordArtifactId((result.data as { id: string }).id);
       }
 
-      this.adapter.sendToolResult(callId, result);
+      this.activeAdapter.sendToolResult?.(callId, result);
     } finally {
       this.setWorkingState(false);
     }
@@ -593,6 +779,16 @@ export class RealtimeOrchestrator {
       }
     );
     return this.persistQueue;
+  }
+
+  private resolveReadyAvatarState(): AvatarState {
+    if (this.state.muted) {
+      return 'idle';
+    }
+    if (this.state.voiceInputMode === 'push_to_talk') {
+      return this.pttStateMachine.isTransmitting() ? 'listening' : 'idle';
+    }
+    return 'listening';
   }
 
   private setAvatarState(avatarState: AvatarState): void {

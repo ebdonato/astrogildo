@@ -136,6 +136,7 @@ export const App: React.FC = () => {
     void loadInitialState();
 
     const unsubState = window.astrogildo?.session.onStateSync((next) => {
+      audioEngineRef.current?.setMuted(next.muted);
       setSessionState(next);
     });
     const unsubAvatar = window.astrogildo?.session.onAvatarState((avatarState: AvatarState) => {
@@ -500,7 +501,11 @@ export const App: React.FC = () => {
           <div className="status-card">
             <div className="status-row">
               <span>Provedor de Voz</span>
-              <strong>{settings?.providers.voice ?? 'openai'}</strong>
+              <strong>
+                {sessionState.active && sessionState.session
+                  ? sessionState.session.provider
+                  : (settings?.providers.voice ?? 'openai')}
+              </strong>
             </div>
             <div className="status-row">
               <span>Modo de Voz</span>
@@ -509,6 +514,18 @@ export const App: React.FC = () => {
             <div className="status-row">
               <span>Push-to-Talk</span>
               <strong>{settings?.hotkeys.pushToTalk ?? 'F9'}</strong>
+            </div>
+            <div className="status-row">
+              <span>Toggle Voz</span>
+              <strong>{settings?.hotkeys.toggleVoice ?? 'Ctrl+Shift+Space'}</strong>
+            </div>
+            <div className="status-row">
+              <span>Atalho Global</span>
+              <strong>
+                {diagnostics?.globalHotkey.engine === 'globalShortcut'
+                  ? 'globalShortcut (fallback)'
+                  : diagnostics?.globalHotkey.engine ?? 'uninitialized'}
+              </strong>
             </div>
           </div>
         </aside>
