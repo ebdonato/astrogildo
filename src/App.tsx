@@ -1,8 +1,47 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import type {
+  DiagnosticsClientContext,
+  EnvironmentDiagnosticReport,
+  MicrophonePermissionStatus
+} from '../electron/diagnostics/DiagnosticsService';
 import type { AppSettings, AppSettingsPatch } from '../electron/store/settingsSchema';
 import type { SecretsStatus } from '../electron/store/SecretsManager';
 import { Avatar } from './components/Avatar/Avatar';
-import { SettingsModal } from './components/Settings/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/Settings/SettingsModal';
+
+async function collectMicrophoneContext(): Promise<DiagnosticsClientContext> {
+  const context: DiagnosticsClientContext = {};
+
+  if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+    try {
+      const perm = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+      const mapped: Record<PermissionState, MicrophonePermissionStatus> = {
+        granted: 'granted',
+        denied: 'denied',
+        prompt: 'not-determined'
+      };
+      context.microphonePermission = mapped[perm.state];
+    } catch {
+      // Ignore unsupported permission query in older Chromium/Electron contexts
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+    try {
+      const allDevices = await navigator.mediaDevices.enumerateDevices();
+      context.devices = allDevices
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, index) => ({
+          deviceId: d.deviceId || `audioinput-${index}`,
+          label: d.label || `Microfone ${index + 1}`
+        }));
+    } catch {
+      // Ignore enumeration errors when mediaDevices is unavailable
+    }
+  }
+
+  return context;
+}
 
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -12,7 +51,25 @@ export const App: React.FC = () => {
     exa: false,
     brave: false
   });
+  const [diagnostics, setDiagnostics] = useState<EnvironmentDiagnosticReport | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+
+  const runDiagnostics = useCallback(async () => {
+    if (!window.astrogildo) {
+      return;
+    }
+    setDiagnosticsLoading(true);
+    try {
+      const clientContext = await collectMicrophoneContext();
+      const report = await window.astrogildo.diagnostics.run(clientContext);
+      setDiagnostics(report);
+      setSecretsStatus(report.secrets);
+    } finally {
+      setDiagnosticsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -20,13 +77,16 @@ export const App: React.FC = () => {
       if (!window.astrogildo) {
         return;
       }
-      const [loadedSettings, loadedSecrets] = await Promise.all([
+      const clientContext = await collectMicrophoneContext();
+      const [loadedSettings, loadedSecrets, diagReport] = await Promise.all([
         window.astrogildo.settings.get(),
-        window.astrogildo.secrets.status()
+        window.astrogildo.secrets.status(),
+        window.astrogildo.diagnostics.run(clientContext)
       ]);
       if (active) {
         setSettings(loadedSettings);
         setSecretsStatus(loadedSecrets);
+        setDiagnostics(diagReport);
       }
     };
     void loadInitialState();
@@ -49,9 +109,23 @@ export const App: React.FC = () => {
     }
     const refreshed = await window.astrogildo.secrets.reload();
     setSecretsStatus(refreshed);
+    await runDiagnostics();
+  };
+
+  const handleOpenMicSettings = async () => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.diagnostics.openMicSettings();
+  };
+
+  const openSettings = (tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
   };
 
   const hasAnyVoiceKey = secretsStatus.openai || secretsStatus.gemini;
+  const criticalIssues = diagnostics?.criticalIssues ?? [];
 
   return (
     <div className="main-window">
@@ -64,10 +138,31 @@ export const App: React.FC = () => {
           </span>
         </div>
 
-        <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
-          Configurações
-        </button>
+        <div className="topbar-actions">
+          <button type="button" className="btn" onClick={() => openSettings('diagnostics')}>
+            Diagnóstico
+          </button>
+          <button type="button" className="btn" onClick={() => openSettings('general')}>
+            Configurações
+          </button>
+        </div>
       </header>
+
+      {criticalIssues.length > 0 ? (
+        <div className="alert-banner" role="alert">
+          <div className="alert-banner-content">
+            <strong>Pendência crítica no EnvironmentDiagnostic:</strong>{' '}
+            <span>{criticalIssues[0].title} — {criticalIssues[0].message}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => openSettings('diagnostics')}
+          >
+            Abrir EnvironmentDiagnostic
+          </button>
+        </div>
+      ) : null}
 
       <main className="workspace">
         <section className="stage">
@@ -106,8 +201,13 @@ export const App: React.FC = () => {
         <SettingsModal
           settings={settings}
           secretsStatus={secretsStatus}
+          diagnostics={diagnostics}
+          diagnosticsLoading={diagnosticsLoading}
+          initialTab={settingsTab}
           onSave={handleSaveSettings}
           onReloadSecrets={handleReloadSecrets}
+          onRunDiagnostics={runDiagnostics}
+          onOpenMicSettings={handleOpenMicSettings}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}

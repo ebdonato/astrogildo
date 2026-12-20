@@ -1,5 +1,18 @@
-import { app, BrowserWindow, ipcMain, nativeTheme, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  nativeTheme,
+  session,
+  shell,
+  systemPreferences
+} from 'electron';
 import path from 'node:path';
+import {
+  DiagnosticsService,
+  MIC_PRIVACY_SETTINGS_URI,
+  type MicrophonePermissionStatus
+} from './diagnostics/DiagnosticsService';
 import { registerIpcHandlers } from './ipc/registerIpcHandlers';
 import { buildCspHeader } from './security/csp';
 import { getMainWindowWebPreferences } from './security/windowConfig';
@@ -68,10 +81,37 @@ async function bootstrap(): Promise<void> {
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
 
+  const diagnosticsService = new DiagnosticsService({
+    secretsManager,
+    getMicAccessStatus: (): MicrophonePermissionStatus => {
+      try {
+        const status = systemPreferences.getMediaAccessStatus('microphone');
+        if (
+          status === 'granted' ||
+          status === 'denied' ||
+          status === 'not-determined' ||
+          status === 'restricted'
+        ) {
+          return status;
+        }
+        return 'unknown';
+      } catch {
+        return 'unknown';
+      }
+    },
+    openExternal: async (uri: string) => {
+      if (uri !== MIC_PRIVACY_SETTINGS_URI) {
+        throw new Error(`Disallowed external URI: ${uri}`);
+      }
+      await shell.openExternal(uri);
+    }
+  });
+
   registerIpcHandlers({
     ipcMain,
     localStore,
-    secretsManager
+    secretsManager,
+    diagnosticsService
   });
 
   mainWindow = createMainWindow();

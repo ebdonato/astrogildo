@@ -1,10 +1,14 @@
 import { z } from 'zod';
+import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
 import {
   AppSettingsSchema,
+  DiagnosticsRunArgsSchema,
+  EnvironmentDiagnosticReportSchema,
   IPC_CHANNELS,
   NoArgsSchema,
+  OpenMicSettingsResultSchema,
   SecretsStatusSchema,
   SettingsUpdateArgsSchema
 } from './schemas';
@@ -22,6 +26,7 @@ export interface RegisterIpcDependencies {
   ipcMain: IpcMainLike;
   localStore: LocalStore;
   secretsManager: SecretsManager;
+  diagnosticsService: DiagnosticsService;
 }
 
 function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.ZodTypeAny>(
@@ -44,7 +49,8 @@ function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.Zod
 export function registerIpcHandlers({
   ipcMain,
   localStore,
-  secretsManager
+  secretsManager,
+  diagnosticsService
 }: RegisterIpcDependencies): void {
   registerValidatedChannel(
     ipcMain,
@@ -76,5 +82,21 @@ export function registerIpcHandlers({
     NoArgsSchema,
     SecretsStatusSchema,
     () => secretsManager.reload()
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.DIAGNOSTICS_RUN,
+    DiagnosticsRunArgsSchema,
+    EnvironmentDiagnosticReportSchema,
+    ([clientContext]) => diagnosticsService.run(clientContext)
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS,
+    NoArgsSchema,
+    OpenMicSettingsResultSchema,
+    () => diagnosticsService.openMicSettings()
   );
 }
