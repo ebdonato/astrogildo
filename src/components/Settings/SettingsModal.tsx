@@ -1,0 +1,257 @@
+import React, { useState } from 'react';
+import type { AppSettings, AppSettingsPatch } from '../../../electron/store/settingsSchema';
+import type { SecretsStatus } from '../../../electron/store/SecretsManager';
+
+export interface SettingsModalProps {
+  settings: AppSettings;
+  secretsStatus: SecretsStatus;
+  onSave: (patch: AppSettingsPatch) => Promise<void>;
+  onReloadSecrets: () => Promise<void>;
+  onClose: () => void;
+}
+
+const SECRET_LABELS: Array<{ key: keyof SecretsStatus; label: string; envVar: string }> = [
+  { key: 'openai', label: 'OpenAI', envVar: 'OPENAI_API_KEY' },
+  { key: 'gemini', label: 'Gemini', envVar: 'GEMINI_API_KEY' },
+  { key: 'exa', label: 'Exa Search', envVar: 'EXA_API_KEY' },
+  { key: 'brave', label: 'Brave Search', envVar: 'BRAVE_API_KEY' }
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  secretsStatus,
+  onSave,
+  onReloadSecrets,
+  onClose
+}) => {
+  const [voiceProvider, setVoiceProvider] = useState(settings.providers.voice);
+  const [imageProvider, setImageProvider] = useState(settings.providers.image);
+  const [searchProvider, setSearchProvider] = useState(settings.providers.search);
+  const [openaiRealtimeModel, setOpenaiRealtimeModel] = useState(
+    settings.models.openaiRealtime ?? ''
+  );
+  const [openaiImageModel, setOpenaiImageModel] = useState(settings.models.openaiImage ?? '');
+  const [geminiLiveModel, setGeminiLiveModel] = useState(settings.models.geminiLive ?? '');
+  const [geminiImageModel, setGeminiImageModel] = useState(settings.models.geminiImage ?? '');
+  const [pushToTalk, setPushToTalk] = useState(settings.hotkeys.pushToTalk);
+  const [toggleVoice, setToggleVoice] = useState(settings.hotkeys.toggleVoice);
+  const [killSwitch, setKillSwitch] = useState(settings.hotkeys.killSwitch);
+  const [voiceInputMode, setVoiceInputMode] = useState(settings.voiceInputMode);
+  const [autoOpenOnArtifact, setAutoOpenOnArtifact] = useState(settings.autoOpenOnArtifact);
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSave({
+        providers: {
+          voice: voiceProvider,
+          image: imageProvider,
+          search: searchProvider
+        },
+        models: {
+          openaiRealtime: openaiRealtimeModel.trim() || undefined,
+          openaiImage: openaiImageModel.trim() || undefined,
+          geminiLive: geminiLiveModel.trim() || undefined,
+          geminiImage: geminiImageModel.trim() || undefined
+        },
+        hotkeys: {
+          pushToTalk,
+          toggleVoice,
+          killSwitch
+        },
+        voiceInputMode,
+        autoOpenOnArtifact
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Configurações">
+      <form className="modal-card" onSubmit={handleSubmit}>
+        <div className="modal-header">
+          <h2 className="modal-title">Configurações</h2>
+          <button type="button" className="btn" onClick={onClose}>
+            Fechar
+          </button>
+        </div>
+
+        <section className="settings-section">
+          <div className="status-row">
+            <h3 className="panel-heading">Chaves de API (.env.local)</h3>
+            <button type="button" className="btn" onClick={() => void onReloadSecrets()}>
+              Recarregar .env.local
+            </button>
+          </div>
+          <div className="status-card">
+            {SECRET_LABELS.map(({ key, label, envVar }) => {
+              const configured = secretsStatus[key];
+              return (
+                <div className="status-row" key={key}>
+                  <span>
+                    {label} <small style={{ color: 'var(--text-secondary)' }}>({envVar})</small>
+                  </span>
+                  <span className="badge">
+                    <span className={`badge-dot ${configured ? 'ok' : 'missing'}`} />
+                    {configured ? 'Configurada' : 'Ausente'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h3 className="panel-heading">Provedores Ativos</h3>
+          <div className="settings-grid">
+            <label className="field">
+              <span className="field-label">Voz em Tempo Real</span>
+              <select
+                className="select"
+                value={voiceProvider}
+                onChange={(e) => setVoiceProvider(e.target.value as typeof voiceProvider)}
+              >
+                <option value="openai">OpenAI Realtime</option>
+                <option value="gemini">Gemini Live</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span className="field-label">Geração / Edição de Imagens</span>
+              <select
+                className="select"
+                value={imageProvider}
+                onChange={(e) => setImageProvider(e.target.value as typeof imageProvider)}
+              >
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Gemini</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span className="field-label">Busca Web</span>
+              <select
+                className="select"
+                value={searchProvider}
+                onChange={(e) => setSearchProvider(e.target.value as typeof searchProvider)}
+              >
+                <option value="disabled">Desativada</option>
+                <option value="exa">Exa</option>
+                <option value="brave">Brave Search</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span className="field-label">Modo de Entrada de Voz</span>
+              <select
+                className="select"
+                value={voiceInputMode}
+                onChange={(e) => setVoiceInputMode(e.target.value as typeof voiceInputMode)}
+              >
+                <option value="push_to_talk">Push-to-Talk</option>
+                <option value="toggle">Toggle</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h3 className="panel-heading">Sobrescrita de Modelos (Opcional)</h3>
+          <div className="settings-grid">
+            <label className="field">
+              <span className="field-label">OPENAI_REALTIME_MODEL</span>
+              <input
+                className="input"
+                value={openaiRealtimeModel}
+                onChange={(e) => setOpenaiRealtimeModel(e.target.value)}
+                placeholder="Padrão do registro"
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">OPENAI_IMAGE_MODEL</span>
+              <input
+                className="input"
+                value={openaiImageModel}
+                onChange={(e) => setOpenaiImageModel(e.target.value)}
+                placeholder="Padrão do registro"
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">GEMINI_LIVE_MODEL</span>
+              <input
+                className="input"
+                value={geminiLiveModel}
+                onChange={(e) => setGeminiLiveModel(e.target.value)}
+                placeholder="Padrão do registro"
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">GEMINI_IMAGE_MODEL</span>
+              <input
+                className="input"
+                value={geminiImageModel}
+                onChange={(e) => setGeminiImageModel(e.target.value)}
+                placeholder="Padrão do registro"
+              />
+            </label>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <h3 className="panel-heading">Atalhos Globais & Janela</h3>
+          <div className="settings-grid">
+            <label className="field">
+              <span className="field-label">Push-to-Talk</span>
+              <input
+                className="input"
+                value={pushToTalk}
+                onChange={(e) => setPushToTalk(e.target.value)}
+                required
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Toggle Voz</span>
+              <input
+                className="input"
+                value={toggleVoice}
+                onChange={(e) => setToggleVoice(e.target.value)}
+                required
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">KillSwitch (Computer-Use)</span>
+              <input
+                className="input"
+                value={killSwitch}
+                onChange={(e) => setKillSwitch(e.target.value)}
+                required
+              />
+            </label>
+          </div>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={autoOpenOnArtifact}
+              onChange={(e) => setAutoOpenOnArtifact(e.target.checked)}
+            />
+            <span>Restaurar MainWindow automaticamente ao gerar novo Artifact</span>
+          </label>
+        </section>
+
+        <div className="modal-footer">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancelar
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? 'Salvando...' : 'Salvar Configurações'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
