@@ -3,6 +3,11 @@ import type { EnvironmentDiagnosticReport } from '../../../electron/diagnostics/
 import type { AppSettings, AppSettingsPatch } from '../../../electron/store/settingsSchema';
 import type { SecretsStatus } from '../../../electron/store/SecretsManager';
 import { EnvironmentDiagnosticPanel } from './EnvironmentDiagnosticPanel';
+import {
+  getImageProviderOptions,
+  getSearchProviderOptions,
+  getVoiceProviderOptions
+} from './providerOptions';
 
 export type SettingsTab = 'general' | 'diagnostics';
 
@@ -54,10 +59,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [voiceInputMode, setVoiceInputMode] = useState(settings.voiceInputMode);
   const [autoOpenOnArtifact, setAutoOpenOnArtifact] = useState(settings.autoOpenOnArtifact);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const voiceOptions = getVoiceProviderOptions(secretsStatus);
+  const imageOptions = getImageProviderOptions(secretsStatus);
+  const searchOptions = getSearchProviderOptions(secretsStatus);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setSaveError(null);
     try {
       await onSave({
         providers: {
@@ -80,6 +91,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         autoOpenOnArtifact
       });
       onClose();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
     }
@@ -166,9 +179,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 value={voiceProvider}
                 onChange={(e) => setVoiceProvider(e.target.value as typeof voiceProvider)}
               >
-                <option value="openai">OpenAI Realtime</option>
-                <option value="gemini">Gemini Live</option>
+                {voiceOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
+              {!secretsStatus[voiceProvider] ? (
+                <small style={{ color: 'var(--warning)' }}>
+                  Chave ausente em .env.local para este provedor.
+                </small>
+              ) : null}
             </label>
 
             <label className="field">
@@ -178,8 +199,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 value={imageProvider}
                 onChange={(e) => setImageProvider(e.target.value as typeof imageProvider)}
               >
-                <option value="openai">OpenAI</option>
-                <option value="gemini">Gemini</option>
+                {imageOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -190,9 +214,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 value={searchProvider}
                 onChange={(e) => setSearchProvider(e.target.value as typeof searchProvider)}
               >
-                <option value="disabled">Desativada</option>
-                <option value="exa">Exa</option>
-                <option value="brave">Brave Search</option>
+                {searchOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -295,6 +321,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </section>
           </>
         )}
+
+        {saveError ? (
+          <div className="alert-banner" role="alert">
+            <span className="alert-banner-content">{saveError}</span>
+          </div>
+        ) : null}
 
         <div className="modal-footer">
           <button type="button" className="btn" onClick={onClose}>

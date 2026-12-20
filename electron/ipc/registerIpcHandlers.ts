@@ -72,7 +72,21 @@ export function registerIpcHandlers({
     IPC_CHANNELS.SETTINGS_UPDATE,
     SettingsUpdateArgsSchema,
     AppSettingsSchema,
-    ([patch]) => localStore.updateSettings(patch)
+    async ([patch]) => {
+      const updated = await localStore.updateSettings(patch);
+      if (orchestrator) {
+        const current = orchestrator.getState();
+        if (
+          current.active &&
+          current.session &&
+          patch.providers?.voice &&
+          current.session.provider !== updated.providers.voice
+        ) {
+          await orchestrator.switchVoiceProvider(updated.providers.voice);
+        }
+      }
+      return updated;
+    }
   );
 
   registerValidatedChannel(
