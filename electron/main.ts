@@ -13,13 +13,16 @@ import {
   MIC_PRIVACY_SETTINGS_URI,
   type MicrophonePermissionStatus
 } from './diagnostics/DiagnosticsService';
-import { registerIpcHandlers } from './ipc/registerIpcHandlers';
+import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
+import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
 import { buildCspHeader } from './security/csp';
 import { getMainWindowWebPreferences } from './security/windowConfig';
 import { LocalStore } from './store/LocalStore';
 import { SecretsManager } from './store/SecretsManager';
+import { SessionStore } from './store/SessionStore';
 
 let mainWindow: BrowserWindow | null = null;
+let orchestrator: RealtimeOrchestrator | null = null;
 
 function resolveAppDataDir(): string {
   return app.isPackaged
@@ -78,8 +81,34 @@ async function bootstrap(): Promise<void> {
   });
 
   const localStore = new LocalStore(resolveAppDataDir());
+  const sessionStore = new SessionStore(localStore);
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
+
+  orchestrator = new RealtimeOrchestrator({
+    localStore,
+    sessionStore,
+    secretsManager
+  });
+
+  orchestrator.onStateChange((state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.STATE_SYNC, state);
+    }
+  });
+
+  orchestrator.onAvatarStateChange((avatarState) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.AVATAR_STATE, avatarState);
+    }
+  });
+
+  ipcMain.on(IPC_CHANNELS.AUDIO_CONNECT_PORT, (event) => {
+    const port = event.ports[0];
+    if (port && orchestrator) {
+      orchestrator.attachAudioPort(port);
+    }
+  });
 
   const diagnosticsService = new DiagnosticsService({
     secretsManager,
@@ -111,7 +140,8 @@ async function bootstrap(): Promise<void> {
     ipcMain,
     localStore,
     secretsManager,
-    diagnosticsService
+    diagnosticsService,
+    orchestrator
   });
 
   mainWindow = createMainWindow();
@@ -131,6 +161,9 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (orchestrator) {
+    void orchestrator.stopSession().catch(() => undefined);
+  }
   if (process.platform !== 'darwin') {
     app.quit();
   }

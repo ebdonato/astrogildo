@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
+import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
   DiagnosticsRunArgsSchema,
@@ -10,7 +11,11 @@ import {
   NoArgsSchema,
   OpenMicSettingsResultSchema,
   SecretsStatusSchema,
-  SettingsUpdateArgsSchema
+  SessionRuntimeStateSchema,
+  SessionSendTextArgsSchema,
+  SettingsUpdateArgsSchema,
+  VoiceSetModeArgsSchema,
+  VoiceSetMutedArgsSchema
 } from './schemas';
 
 export { IPC_CHANNELS };
@@ -27,6 +32,7 @@ export interface RegisterIpcDependencies {
   localStore: LocalStore;
   secretsManager: SecretsManager;
   diagnosticsService: DiagnosticsService;
+  orchestrator?: RealtimeOrchestrator;
 }
 
 function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.ZodTypeAny>(
@@ -50,7 +56,8 @@ export function registerIpcHandlers({
   ipcMain,
   localStore,
   secretsManager,
-  diagnosticsService
+  diagnosticsService,
+  orchestrator
 }: RegisterIpcDependencies): void {
   registerValidatedChannel(
     ipcMain,
@@ -99,4 +106,54 @@ export function registerIpcHandlers({
     OpenMicSettingsResultSchema,
     () => diagnosticsService.openMicSettings()
   );
+
+  if (orchestrator) {
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.SESSION_START,
+      NoArgsSchema,
+      SessionRuntimeStateSchema,
+      () => orchestrator.startSession()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.SESSION_STOP,
+      NoArgsSchema,
+      SessionRuntimeStateSchema,
+      () => orchestrator.stopSession()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.SESSION_SEND_TEXT,
+      SessionSendTextArgsSchema,
+      SessionRuntimeStateSchema,
+      ([{ text }]) => orchestrator.sendText(text)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.SESSION_GET_STATE,
+      NoArgsSchema,
+      SessionRuntimeStateSchema,
+      () => orchestrator.getState()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.VOICE_SET_MODE,
+      VoiceSetModeArgsSchema,
+      SessionRuntimeStateSchema,
+      ([{ mode }]) => orchestrator.setVoiceInputMode(mode)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.VOICE_SET_MUTED,
+      VoiceSetMutedArgsSchema,
+      SessionRuntimeStateSchema,
+      ([{ muted }]) => orchestrator.setMuted(muted)
+    );
+  }
 }

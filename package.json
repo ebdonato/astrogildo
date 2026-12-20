@@ -12,8 +12,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@types/ws": "^8.18.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "ws": "^8.23.4",
     "zod": "^3.24.2"
   },
   "devDependencies": {
