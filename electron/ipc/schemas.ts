@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import {
+  DiagnosticsClientContextSchema,
+  EnvironmentDiagnosticReportSchema,
+  OpenMicSettingsResultSchema,
+  type DiagnosticsClientContext,
+  type EnvironmentDiagnosticReport,
+  type OpenMicSettingsResult
+} from '../diagnostics/DiagnosticsService';
+import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
   VoiceInputModeSchema,
@@ -27,7 +35,9 @@ export const IPC_CHANNELS = {
   VOICE_SET_MUTED: 'voice:setMuted',
   AUDIO_CONNECT_PORT: 'audio:connect-port',
   STATE_SYNC: 'state:sync',
-  AVATAR_STATE: 'avatar:state'
+  AVATAR_STATE: 'avatar:state',
+  DIAGNOSTICS_RUN: 'diagnostics:run',
+  DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings'
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
@@ -58,12 +68,28 @@ export const VoiceSetMutedArgsSchema = z.tuple([
     .strict()
 ]);
 
+export const DiagnosticsRunArgsSchema = z.union([
+  NoArgsSchema,
+  z.tuple([DiagnosticsClientContextSchema])
+]);
+
 export {
   AppSettingsSchema,
   AppSettingsPatchSchema,
   SecretsStatusSchema,
   SessionRuntimeStateSchema,
   AvatarStateSchema,
-  VoiceInputModeSchema
+  VoiceInputModeSchema,
+  DiagnosticsClientContextSchema,
+  EnvironmentDiagnosticReportSchema,
+  OpenMicSettingsResultSchema
 };
-export type { AppSettings, AppSettingsPatch, SessionRuntimeState, AvatarState };
+export type {
+  AppSettings,
+  AppSettingsPatch,
+  SessionRuntimeState,
+  AvatarState,
+  DiagnosticsClientContext,
+  EnvironmentDiagnosticReport,
+  OpenMicSettingsResult
+};

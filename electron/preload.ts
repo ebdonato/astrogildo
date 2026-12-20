@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   AppSettingsPatchSchema,
+  DiagnosticsClientContextSchema,
   IPC_CHANNELS,
   SessionSendTextArgsSchema,
   VoiceSetModeArgsSchema,
@@ -8,6 +9,9 @@ import {
   type AppSettings,
   type AppSettingsPatch,
   type AvatarState,
+  type DiagnosticsClientContext,
+  type EnvironmentDiagnosticReport,
+  type OpenMicSettingsResult,
   type SessionRuntimeState
 } from './ipc/schemas';
 import type { VoiceInputMode } from './realtime/OpenAIRealtimeAdapter';
@@ -36,6 +40,10 @@ export interface AstrogildoApi {
   };
   audio: {
     connectPort: (port: MessagePort) => void;
+  };
+  diagnostics: {
+    run: (clientContext?: DiagnosticsClientContext) => Promise<EnvironmentDiagnosticReport>;
+    openMicSettings: () => Promise<OpenMicSettingsResult>;
   };
 }
 
@@ -88,6 +96,16 @@ const api: AstrogildoApi = {
     connectPort: (port: MessagePort) => {
       ipcRenderer.postMessage(IPC_CHANNELS.AUDIO_CONNECT_PORT, null, [port]);
     }
+  },
+  diagnostics: {
+    run: (clientContext?: DiagnosticsClientContext) => {
+      if (clientContext === undefined) {
+        return ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN);
+      }
+      const validated = DiagnosticsClientContextSchema.parse(clientContext);
+      return ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN, validated);
+    },
+    openMicSettings: () => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS)
   }
 };
 

@@ -1,11 +1,15 @@
 import { z } from 'zod';
+import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
+  DiagnosticsRunArgsSchema,
+  EnvironmentDiagnosticReportSchema,
   IPC_CHANNELS,
   NoArgsSchema,
+  OpenMicSettingsResultSchema,
   SecretsStatusSchema,
   SessionRuntimeStateSchema,
   SessionSendTextArgsSchema,
@@ -27,6 +31,7 @@ export interface RegisterIpcDependencies {
   ipcMain: IpcMainLike;
   localStore: LocalStore;
   secretsManager: SecretsManager;
+  diagnosticsService: DiagnosticsService;
   orchestrator?: RealtimeOrchestrator;
 }
 
@@ -51,6 +56,7 @@ export function registerIpcHandlers({
   ipcMain,
   localStore,
   secretsManager,
+  diagnosticsService,
   orchestrator
 }: RegisterIpcDependencies): void {
   registerValidatedChannel(
@@ -83,6 +89,22 @@ export function registerIpcHandlers({
     NoArgsSchema,
     SecretsStatusSchema,
     () => secretsManager.reload()
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.DIAGNOSTICS_RUN,
+    DiagnosticsRunArgsSchema,
+    EnvironmentDiagnosticReportSchema,
+    ([clientContext]) => diagnosticsService.run(clientContext)
+  );
+
+  registerValidatedChannel(
+    ipcMain,
+    IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS,
+    NoArgsSchema,
+    OpenMicSettingsResultSchema,
+    () => diagnosticsService.openMicSettings()
   );
 
   if (orchestrator) {
