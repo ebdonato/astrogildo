@@ -18,6 +18,7 @@ import type {
 } from '../electron/store/NotesRecordsStore';
 import type { AppSettings, AppSettingsPatch } from '../electron/store/settingsSchema';
 import type { SecretsStatus } from '../electron/store/SecretsManager';
+import type { ComputerUseState } from '../electron/windows/ComputerUseBridge';
 import { AudioEngine } from './audio/AudioEngine';
 import { ArtifactPanel } from './components/ArtifactPanel/ArtifactPanel';
 import { Avatar, type AvatarState } from './components/Avatar/Avatar';
@@ -89,6 +90,12 @@ export const App: React.FC = () => {
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [records, setRecords] = useState<DataRecord[]>([]);
+  const [computerUseState, setComputerUseState] = useState<ComputerUseState>({
+    enabled: false,
+    workerRunning: false,
+    lastError: null
+  });
+  const [computerUseBusy, setComputerUseBusy] = useState(false);
 
   const runDiagnostics = useCallback(async () => {
     if (!window.astrogildo) {
@@ -121,7 +128,8 @@ export const App: React.FC = () => {
         diagReport,
         loadedPersonalities,
         loadedNotes,
-        loadedRecords
+        loadedRecords,
+        loadedComputerUse
       ] =
         await Promise.all([
           window.astrogildo.settings.get(),
@@ -130,7 +138,8 @@ export const App: React.FC = () => {
           window.astrogildo.diagnostics.run(clientContext),
           window.astrogildo.personalities.list(),
           window.astrogildo.notes.list(),
-          window.astrogildo.records.list()
+          window.astrogildo.records.list(),
+          window.astrogildo.computerUse.getState()
         ]);
       if (active) {
         setSettings(loadedSettings);
@@ -140,6 +149,7 @@ export const App: React.FC = () => {
         setPersonalities(loadedPersonalities);
         setNotes(loadedNotes);
         setRecords(loadedRecords);
+        setComputerUseState(loadedComputerUse);
         if (loadedSession.session?.id) {
           const loadedArtifacts = await window.astrogildo.artifacts.list(loadedSession.session.id);
           if (active) {
@@ -188,11 +198,16 @@ export const App: React.FC = () => {
       }
     });
 
+    const unsubComputerUse = window.astrogildo?.computerUse.onStateChange((next) => {
+      setComputerUseState(next);
+    });
+
     return () => {
       active = false;
       unsubState?.();
       unsubAvatar?.();
       unsubArtifact?.();
+      unsubComputerUse?.();
       void audioEngineRef.current?.stop();
     };
   }, []);
@@ -274,6 +289,42 @@ export const App: React.FC = () => {
       return;
     }
     await window.astrogildo.diagnostics.openMicSettings();
+  };
+
+  const handleToggleComputerUse = async () => {
+    if (!window.astrogildo || computerUseBusy) {
+      return;
+    }
+    setComputerUseBusy(true);
+    setLocalError(null);
+    try {
+      const next = await window.astrogildo.computerUse.setEnabled(!computerUseState.enabled);
+      setComputerUseState(next);
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setComputerUseBusy(false);
+    }
+  };
+
+  const handleTestWorker = async () => {
+    if (!window.astrogildo) {
+      return;
+    }
+    setDiagnosticsLoading(true);
+    try {
+      const workerResult = await window.astrogildo.computerUse.testWorker();
+      setDiagnostics((prev) =>
+        prev
+          ? { ...prev, computerUseWorker: workerResult }
+          : null
+      );
+      if (!diagnostics) {
+        await runDiagnostics();
+      }
+    } finally {
+      setDiagnosticsLoading(false);
+    }
   };
 
   const openSettings = (tab: SettingsTab = 'general') => {
@@ -449,6 +500,15 @@ export const App: React.FC = () => {
           >
             Modo Mascote
           </button>
+          <button
+            type="button"
+            className={`btn ${computerUseState.enabled ? 'btn-computer-use-active' : ''}`}
+            onClick={() => void handleToggleComputerUse()}
+            disabled={computerUseBusy}
+            aria-pressed={computerUseState.enabled}
+          >
+            {computerUseState.enabled ? 'ComputerUse: ON' : 'ComputerUse: OFF'}
+          </button>
           <button type="button" className="btn" onClick={() => openSettings('diagnostics')}>
             Diagnóstico
           </button>
@@ -457,6 +517,32 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {computerUseState.enabled ? (
+        <div
+          className="computer-use-indicator"
+          role="status"
+          aria-live="polite"
+          aria-label="ComputerUseMode ativo"
+        >
+          <div className="computer-use-indicator-content">
+            <span className="badge-dot ok" />
+            <strong>ComputerUseMode ATIVO</strong>
+            <span>
+              Worker PowerShell/.NET {computerUseState.workerRunning ? 'em execução' : 'em espera'} —
+              controle de tela, mouse e teclado habilitado.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => void handleToggleComputerUse()}
+            disabled={computerUseBusy}
+          >
+            Desativar ComputerUseMode
+          </button>
+        </div>
+      ) : null}
 
       {criticalIssues.length > 0 ? (
         <div className="alert-banner" role="alert">
@@ -614,6 +700,7 @@ export const App: React.FC = () => {
           onRefreshPersonalities={handleRefreshPersonalities}
           onReloadSecrets={handleReloadSecrets}
           onRunDiagnostics={runDiagnostics}
+          onTestWorker={handleTestWorker}
           onOpenMicSettings={handleOpenMicSettings}
           onClose={() => setSettingsOpen(false)}
         />

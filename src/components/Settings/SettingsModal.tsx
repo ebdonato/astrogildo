@@ -30,6 +30,7 @@ export interface SettingsModalProps {
   onRefreshPersonalities: () => Promise<void>;
   onReloadSecrets: () => Promise<void>;
   onRunDiagnostics: () => Promise<void>;
+  onTestWorker?: () => Promise<void>;
   onOpenMicSettings: () => Promise<void>;
   onClose: () => void;
 }
@@ -55,6 +56,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRefreshPersonalities,
   onReloadSecrets,
   onRunDiagnostics,
+  onTestWorker,
   onOpenMicSettings,
   onClose
 }) => {
@@ -162,6 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             secretsStatus={secretsStatus}
             loading={diagnosticsLoading}
             onRunDiagnostics={onRunDiagnostics}
+            onTestWorker={onTestWorker}
             onOpenMicSettings={onOpenMicSettings}
             onReloadSecrets={onReloadSecrets}
           />

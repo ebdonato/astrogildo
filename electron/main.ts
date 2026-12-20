@@ -30,6 +30,8 @@ import { NotesRecordsStore } from './store/NotesRecordsStore';
 import { SecretsManager } from './store/SecretsManager';
 import { SessionStore } from './store/SessionStore';
 import { ToolRouter } from './tools/ToolRouter';
+import { ComputerUseBridge } from './windows/ComputerUseBridge';
+import { captureDisplayForComputerUse } from './windows/screenCapture';
 import { TrayManager } from './windows/TrayManager';
 import { WindowManager } from './windows/WindowManager';
 
@@ -37,6 +39,7 @@ let windowManager: WindowManager | null = null;
 let trayManager: TrayManager | null = null;
 let orchestrator: RealtimeOrchestrator | null = null;
 let hotkeyManager: HotkeyManager | null = null;
+let computerUseBridge: ComputerUseBridge | null = null;
 
 // 16x16 cyan-accented PNG for Windows System Tray without external asset dependency
 const TRAY_ICON_DATA_URL =
@@ -78,6 +81,13 @@ async function bootstrap(): Promise<void> {
   await secretsManager.reload();
   const initialSettings = await localStore.getSettings();
 
+  computerUseBridge = new ComputerUseBridge({
+    captureScreen: captureDisplayForComputerUse
+  });
+  computerUseBridge.onStateChange((state) => {
+    windowManager?.broadcast(IPC_CHANNELS.COMPUTER_USE_STATE, state);
+  });
+
   const webSearchProvider = new WebSearchProvider({
     localStore,
     secretsManager
@@ -86,6 +96,7 @@ async function bootstrap(): Promise<void> {
   const toolRouter = new ToolRouter({
     artifactStore,
     notesRecordsStore,
+    computerUseBridge,
     webSearchProvider
   });
 
@@ -102,7 +113,9 @@ async function bootstrap(): Promise<void> {
   });
 
   toolRouter.onArtifactEvent((event) => {
-    void windowManager?.handleArtifactEvent(event, { computerUseActive: false });
+    void windowManager?.handleArtifactEvent(event, {
+      computerUseActive: computerUseBridge?.getState().enabled ?? false
+    });
   });
 
   orchestrator = new RealtimeOrchestrator({
@@ -152,6 +165,12 @@ async function bootstrap(): Promise<void> {
         engine: 'uninitialized',
         message: 'Aguardando inicialização do HotkeyManager (push_to_talk / toggle).'
       },
+    testComputerUseWorker: () =>
+      computerUseBridge?.testWorker() ??
+      Promise.resolve({
+        status: 'pending',
+        message: 'Worker do ComputerUseMode indisponível.'
+      }),
     getMicAccessStatus: (): MicrophonePermissionStatus => {
       try {
         const status = systemPreferences.getMediaAccessStatus('microphone');
@@ -186,6 +205,7 @@ async function bootstrap(): Promise<void> {
     artifactStore,
     notesRecordsStore,
     windowManager,
+    computerUseBridge,
     onSettingsUpdated: async (updated) => {
       hotkeyManager?.updateHotkeys(updated.hotkeys);
       if (orchestrator && orchestrator.getState().voiceInputMode !== updated.voiceInputMode) {
@@ -229,6 +249,7 @@ app.on('will-quit', () => {
   hotkeyManager?.stop();
   trayManager?.destroy();
   windowManager?.dispose();
+  void computerUseBridge?.dispose();
 });
 
 app.on('window-all-closed', () => {

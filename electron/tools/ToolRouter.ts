@@ -18,6 +18,7 @@ import {
   type DataRecord,
   type Note
 } from '../store/NotesRecordsStore';
+import type { ComputerUseBridge } from '../windows/ComputerUseBridge';
 
 export const ArtifactEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('artifact_created'), artifact: ArtifactSchema }).strict(),
@@ -52,6 +53,7 @@ export interface ToolDefinition {
 export interface ToolRouterOptions {
   artifactStore: ArtifactStore;
   notesRecordsStore: NotesRecordsStore;
+  computerUseBridge?: ComputerUseBridge;
   webSearchProvider?: WebSearchProvider;
   onWorkingStateChange?: (working: boolean) => void;
 }
@@ -123,6 +125,50 @@ const DeleteByIdArgsSchema = z
   })
   .strict();
 
+const ScreenshotToolArgsSchema = z
+  .object({
+    displayId: z.number().int().optional()
+  })
+  .strict();
+
+const InspectUiToolArgsSchema = z
+  .object({
+    maxDepth: z.number().int().min(1).max(8).optional(),
+    maxElements: z.number().int().min(1).max(300).optional()
+  })
+  .strict();
+
+const ClickToolArgsSchema = z
+  .object({
+    x: z.number(),
+    y: z.number(),
+    button: z.enum(['left', 'right']).optional()
+  })
+  .strict();
+
+const DoubleClickToolArgsSchema = z
+  .object({
+    x: z.number(),
+    y: z.number()
+  })
+  .strict();
+
+const TypeTextToolArgsSchema = z
+  .object({
+    text: z.string().min(1).max(4000)
+  })
+  .strict();
+
+const PressEnterToolArgsSchema = z.object({}).strict();
+
+const ScrollToolArgsSchema = z
+  .object({
+    deltaY: z.number().int(),
+    x: z.number().optional(),
+    y: z.number().optional()
+  })
+  .strict();
+
 const WebSearchToolArgsSchema = z
   .object({
     query: z.string().trim().min(1).max(500),
@@ -138,6 +184,7 @@ const WebSearchToolArgsSchema = z
 export class ToolRouter {
   private readonly artifactStore: ArtifactStore;
   private readonly notesRecordsStore: NotesRecordsStore;
+  private readonly computerUseBridge?: ComputerUseBridge;
   private readonly webSearchProvider?: WebSearchProvider;
   private readonly onWorkingStateChange?: (working: boolean) => void;
   private listeners = new Set<(event: ArtifactEvent) => void>();
@@ -145,6 +192,7 @@ export class ToolRouter {
   constructor(options: ToolRouterOptions) {
     this.artifactStore = options.artifactStore;
     this.notesRecordsStore = options.notesRecordsStore;
+    this.computerUseBridge = options.computerUseBridge;
     this.webSearchProvider = options.webSearchProvider;
     this.onWorkingStateChange = options.onWorkingStateChange;
   }
@@ -281,6 +329,90 @@ export class ToolRouter {
           },
           required: ['query']
         }
+      },
+      ...(this.computerUseBridge ? this.getComputerUseLevel1Definitions() : [])
+    ];
+  }
+
+  private getComputerUseLevel1Definitions(): ToolDefinition[] {
+    return [
+      {
+        type: 'function',
+        name: 'screenshot',
+        description: 'Captura a tela atual no ComputerUseMode (máx. 1280px no maior lado).',
+        parameters: {
+          type: 'object',
+          properties: { displayId: { type: 'number' } }
+        }
+      },
+      {
+        type: 'function',
+        name: 'inspect_ui',
+        description: 'Inspeciona a árvore de elementos do Windows UI Automation da janela ativa.',
+        parameters: {
+          type: 'object',
+          properties: {
+            maxDepth: { type: 'number' },
+            maxElements: { type: 'number' }
+          }
+        }
+      },
+      {
+        type: 'function',
+        name: 'click',
+        description: 'Clica nas coordenadas (x, y) da última captura de tela no ComputerUseMode.',
+        parameters: {
+          type: 'object',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            button: { type: 'string', enum: ['left', 'right'] }
+          },
+          required: ['x', 'y']
+        }
+      },
+      {
+        type: 'function',
+        name: 'double_click',
+        description: 'Executa duplo clique nas coordenadas (x, y) da última captura de tela.',
+        parameters: {
+          type: 'object',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' }
+          },
+          required: ['x', 'y']
+        }
+      },
+      {
+        type: 'function',
+        name: 'type_text',
+        description: 'Digita texto Unicode na janela em foco no ComputerUseMode.',
+        parameters: {
+          type: 'object',
+          properties: { text: { type: 'string' } },
+          required: ['text']
+        }
+      },
+      {
+        type: 'function',
+        name: 'press_enter',
+        description: 'Pressiona a tecla Enter no ComputerUseMode.',
+        parameters: { type: 'object', properties: {} }
+      },
+      {
+        type: 'function',
+        name: 'scroll',
+        description: 'Rola a roda do mouse verticalmente (deltaY) no ComputerUseMode.',
+        parameters: {
+          type: 'object',
+          properties: {
+            deltaY: { type: 'number' },
+            x: { type: 'number' },
+            y: { type: 'number' }
+          },
+          required: ['deltaY']
+        }
       }
     ];
   }
@@ -311,6 +443,14 @@ export class ToolRouter {
         }
         case 'web_search':
           return await this.handleWebSearch(call.arguments);
+        case 'screenshot':
+        case 'inspect_ui':
+        case 'click':
+        case 'double_click':
+        case 'type_text':
+        case 'press_enter':
+        case 'scroll':
+          return await this.handleComputerUseLevel1(call.name, call.arguments);
         default:
           return { ok: false, error: `Unknown tool: ${call.name}` };
       }
@@ -403,5 +543,58 @@ export class ToolRouter {
       data: response,
       ...(response.ok ? {} : { error: response.message })
     };
+  }
+
+  private async handleComputerUseLevel1(
+    name: string,
+    rawArgs: unknown
+  ): Promise<ToolExecutionResult> {
+    const bridge = this.computerUseBridge;
+    if (!bridge) {
+      return { ok: false, error: 'ComputerUseBridge is not configured.' };
+    }
+    if (!bridge.isEnabled()) {
+      return {
+        ok: false,
+        error:
+          'ComputerUseMode está desativado. Solicite ao usuário que ative o ComputerUseMode antes de usar ferramentas do sistema.'
+      };
+    }
+
+    switch (name) {
+      case 'screenshot': {
+        const args = ScreenshotToolArgsSchema.parse(rawArgs ?? {});
+        return { ok: true, data: await bridge.screenshot(args.displayId) };
+      }
+      case 'inspect_ui': {
+        const args = InspectUiToolArgsSchema.parse(rawArgs ?? {});
+        return { ok: true, data: await bridge.inspectUi(args) };
+      }
+      case 'click': {
+        const args = ClickToolArgsSchema.parse(rawArgs);
+        return {
+          ok: true,
+          data: await bridge.click(args.x, args.y, { button: args.button })
+        };
+      }
+      case 'double_click': {
+        const args = DoubleClickToolArgsSchema.parse(rawArgs);
+        return { ok: true, data: await bridge.doubleClick(args.x, args.y) };
+      }
+      case 'type_text': {
+        const args = TypeTextToolArgsSchema.parse(rawArgs);
+        return { ok: true, data: await bridge.typeText(args.text) };
+      }
+      case 'press_enter': {
+        PressEnterToolArgsSchema.parse(rawArgs ?? {});
+        return { ok: true, data: await bridge.pressEnter() };
+      }
+      case 'scroll': {
+        const args = ScrollToolArgsSchema.parse(rawArgs);
+        return { ok: true, data: await bridge.scroll(args.deltaY, args.x, args.y) };
+      }
+      default:
+        return { ok: false, error: `Unsupported ComputerUseMode tool: ${name}` };
+    }
   }
 }

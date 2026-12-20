@@ -7,8 +7,12 @@ import { NotesRecordsStore } from '../store/NotesRecordsStore';
 import { SecretsManager } from '../store/SecretsManager';
 import type { AppSettings } from '../store/settingsSchema';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
+import { ComputerUseBridge } from '../windows/ComputerUseBridge';
 import {
   AppSettingsSchema,
+  ComputerUseSetEnabledArgsSchema,
+  ComputerUseStateSchema,
+  ComputerUseWorkerDiagnosticSchema,
   DeletePersonalityResultSchema,
   ArtifactsListArgsSchema,
   ArtifactsListResponseSchema,
@@ -73,6 +77,7 @@ export interface RegisterIpcDependencies {
   artifactStore?: ArtifactStore;
   notesRecordsStore?: NotesRecordsStore;
   windowManager?: WindowManagerLike;
+  computerUseBridge?: ComputerUseBridge;
   onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
 }
 
@@ -103,6 +108,7 @@ export function registerIpcHandlers({
   artifactStore,
   notesRecordsStore,
   windowManager,
+  computerUseBridge,
   onSettingsUpdated
 }: RegisterIpcDependencies): void {
   const personalityManager =
@@ -391,6 +397,32 @@ export function registerIpcHandlers({
         windowManager.quit();
         return { ok: true as const };
       }
+    );
+  }
+
+  if (computerUseBridge) {
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.COMPUTER_USE_GET_STATE,
+      NoArgsSchema,
+      ComputerUseStateSchema,
+      () => computerUseBridge.getState()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.COMPUTER_USE_SET_ENABLED,
+      ComputerUseSetEnabledArgsSchema,
+      ComputerUseStateSchema,
+      ([{ enabled }]) => computerUseBridge.setEnabled(enabled)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.COMPUTER_USE_TEST_WORKER,
+      NoArgsSchema,
+      ComputerUseWorkerDiagnosticSchema,
+      () => computerUseBridge.testWorker()
     );
   }
 }

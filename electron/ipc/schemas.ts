@@ -1,12 +1,18 @@
 import { z } from 'zod';
 import {
+  ComputerUseWorkerDiagnosticSchema,
   DiagnosticsClientContextSchema,
   EnvironmentDiagnosticReportSchema,
   OpenMicSettingsResultSchema,
+  type ComputerUseWorkerDiagnostic,
   type DiagnosticsClientContext,
   type EnvironmentDiagnosticReport,
   type OpenMicSettingsResult
 } from '../diagnostics/DiagnosticsService';
+import {
+  ComputerUseStateSchema,
+  type ComputerUseState
+} from '../windows/ComputerUseBridge';
 import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
@@ -80,7 +86,11 @@ export const IPC_CHANNELS = {
   WINDOW_MASCOT_SET_IGNORE_MOUSE: 'window:mascotSetIgnoreMouse',
   WINDOW_MASCOT_MOVE: 'window:mascotMove',
   WINDOW_MASCOT_BADGE: 'window:mascotBadge',
-  APP_QUIT: 'app:quit'
+  APP_QUIT: 'app:quit',
+  COMPUTER_USE_GET_STATE: 'computerUse:getState',
+  COMPUTER_USE_SET_ENABLED: 'computerUse:setEnabled',
+  COMPUTER_USE_TEST_WORKER: 'computerUse:testWorker',
+  COMPUTER_USE_STATE: 'computerUse:state'
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
@@ -169,6 +179,14 @@ export const MascotSetIgnoreMouseArgsSchema = z.tuple([
     .strict()
 ]);
 
+export const ComputerUseSetEnabledArgsSchema = z.tuple([
+  z
+    .object({
+      enabled: z.boolean()
+    })
+    .strict()
+]);
+
 export const MascotMoveArgsSchema = z.tuple([
   z
     .object({
@@ -204,6 +222,8 @@ export {
   DiagnosticsClientContextSchema,
   EnvironmentDiagnosticReportSchema,
   OpenMicSettingsResultSchema,
+  ComputerUseWorkerDiagnosticSchema,
+  ComputerUseStateSchema,
   PersonalitySchema,
   SavePersonalityInputSchema,
   DeletePersonalityResultSchema,
@@ -221,6 +241,8 @@ export type {
   DiagnosticsClientContext,
   EnvironmentDiagnosticReport,
   OpenMicSettingsResult,
+  ComputerUseWorkerDiagnostic,
+  ComputerUseState,
   Personality,
   SavePersonalityInput,
   DeletePersonalityResult,
