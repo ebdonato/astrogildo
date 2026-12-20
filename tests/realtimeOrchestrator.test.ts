@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalStore } from '../electron/store/LocalStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
 import { SessionStore } from '../electron/store/SessionStore';
@@ -189,6 +189,7 @@ describe('RealtimeOrchestrator', () => {
     orchestrator.attachAudioPort(port);
     expect(port.started).toBe(true);
 
+    await localStore.updateSettings({ voiceInputMode: 'toggle' });
     await orchestrator.startSession();
 
     // Renderer -> Main PCM16 audio
@@ -254,6 +255,124 @@ describe('RealtimeOrchestrator', () => {
       .map((s) => JSON.parse(s))
       .filter((m) => m.type === 'input_audio_buffer.append');
     expect(appendMsgs).toHaveLength(0);
+
+    await orchestrator.stopSession();
+  });
+
+  it('gates audio in push_to_talk mode, keeps 250ms tail on keyup, then commits turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const { localStore, sessionStore, secretsManager } = await setupEnv(
+        'OPENAI_API_KEY=sk-live-test\n'
+      );
+
+      let socket!: MockWebSocket;
+      const adapter = new OpenAIRealtimeAdapter({
+        webSocketFactory: (url, headers) => {
+          socket = new MockWebSocket(url, headers);
+          queueMicrotask(() => socket.simulateOpen());
+          return socket;
+        }
+      });
+
+      const orchestrator = new RealtimeOrchestrator({
+        localStore,
+        sessionStore,
+        secretsManager,
+        adapter
+      });
+
+      const port = new MockMessagePort();
+      orchestrator.attachAudioPort(port);
+      await orchestrator.startSession();
+
+      // Server VAD must be disabled in push_to_talk mode
+      const sessionUpdate = socket.sent
+        .map((s) => JSON.parse(s))
+        .find((m) => m.type === 'session.update');
+      expect(sessionUpdate?.session?.turn_detection).toBeNull();
+
+      // Audio before PTT keydown is dropped
+      port.simulateIncoming(new Int16Array([10, 20]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(0);
+
+      // Press PTT -> audio is forwarded and avatar becomes listening
+      orchestrator.handlePushToTalkDown();
+      expect(orchestrator.getState().avatarState).toBe('listening');
+      port.simulateIncoming(new Int16Array([30, 40]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(1);
+
+      // Release PTT -> audio continues during 250ms tail
+      orchestrator.handlePushToTalkUp();
+      vi.advanceTimersByTime(100);
+      port.simulateIncoming(new Int16Array([50, 60]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(2);
+
+      // Before 250ms, no commit yet
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.commit')
+      ).toHaveLength(0);
+
+      // At 250ms, commit + response.create are sent and subsequent audio is gated
+      vi.advanceTimersByTime(150);
+      const sentTypes = socket.sent.map((s) => JSON.parse(s).type);
+      expect(sentTypes).toContain('input_audio_buffer.commit');
+      expect(sentTypes).toContain('response.create');
+
+      port.simulateIncoming(new Int16Array([70, 80]).buffer);
+      expect(
+        socket.sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'input_audio_buffer.append')
+      ).toHaveLength(2);
+
+      await orchestrator.stopSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enables server VAD and toggles mute in toggle mode', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-live-test\n'
+    );
+
+    let socket!: MockWebSocket;
+    const adapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapter
+    });
+
+    await localStore.updateSettings({ voiceInputMode: 'toggle' });
+    await orchestrator.startSession();
+
+    const sessionUpdate = socket.sent
+      .map((s) => JSON.parse(s))
+      .find((m) => m.type === 'session.update');
+    expect(sessionUpdate?.session?.turn_detection).toEqual({ type: 'server_vad' });
+    expect(orchestrator.getState().muted).toBe(false);
+
+    const mutedState = orchestrator.toggleMute();
+    expect(mutedState.muted).toBe(true);
+    expect(mutedState.avatarState).toBe('idle');
+
+    const unmutedState = orchestrator.toggleMute();
+    expect(unmutedState.muted).toBe(false);
+    expect(unmutedState.avatarState).toBe('listening');
 
     await orchestrator.stopSession();
   });
