@@ -3,7 +3,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DiagnosticsService } from '../electron/diagnostics/DiagnosticsService';
+import { ArtifactStore } from '../electron/store/ArtifactStore';
 import { LocalStore } from '../electron/store/LocalStore';
+import { NotesRecordsStore } from '../electron/store/NotesRecordsStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
 import { SessionStore } from '../electron/store/SessionStore';
 import { RealtimeOrchestrator } from '../electron/realtime/RealtimeOrchestrator';
@@ -40,6 +42,8 @@ class FakeIpcMain implements IpcMainLike {
 describe('IPC Zod validation & handlers', () => {
   let tempDir: string;
   let localStore: LocalStore;
+  let artifactStore: ArtifactStore;
+  let notesRecordsStore: NotesRecordsStore;
   let secretsManager: SecretsManager;
   let sessionStore: SessionStore;
   let orchestrator: RealtimeOrchestrator;
@@ -50,6 +54,8 @@ describe('IPC Zod validation & handlers', () => {
   beforeEach(async () => {
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'astrogildo-ipc-'));
     localStore = new LocalStore(tempDir);
+    artifactStore = new ArtifactStore(localStore);
+    notesRecordsStore = new NotesRecordsStore(localStore);
     secretsManager = new SecretsManager(path.join(tempDir, '.env.local'));
     await secretsManager.reload();
     sessionStore = new SessionStore(localStore);
@@ -76,7 +82,9 @@ describe('IPC Zod validation & handlers', () => {
       localStore,
       secretsManager,
       diagnosticsService,
-      orchestrator
+      orchestrator,
+      artifactStore,
+      notesRecordsStore
     });
   });
 
@@ -225,5 +233,55 @@ describe('IPC Zod validation & handlers', () => {
     await expect(
       ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS, 'unexpected')
     ).rejects.toThrow();
+  });
+
+  it('validates notes and records CRUD IPC channels with Zod', async () => {
+    const note = await ipcMain.invoke(IPC_CHANNELS.NOTES_UPSERT, {
+      id: 'n-ipc',
+      title: 'Nota IPC',
+      content: '# Conteúdo'
+    });
+    expect(note).toMatchObject({ id: 'n-ipc', title: 'Nota IPC' });
+
+    const notes = await ipcMain.invoke(IPC_CHANNELS.NOTES_LIST);
+    expect(notes).toHaveLength(1);
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.NOTES_UPSERT, { title: '', content: 'x' })
+    ).rejects.toThrow();
+
+    const deletedNote = await ipcMain.invoke(IPC_CHANNELS.NOTES_DELETE, { id: 'n-ipc' });
+    expect(deletedNote).toEqual({ deleted: true, id: 'n-ipc' });
+
+    const record = await ipcMain.invoke(IPC_CHANNELS.RECORDS_UPSERT, {
+      id: 'r-ipc',
+      title: 'Registro IPC',
+      kind: 'kv',
+      entries: [{ key: 'Canal', value: 'Astrogildo' }]
+    });
+    expect(record).toMatchObject({ id: 'r-ipc', title: 'Registro IPC' });
+
+    const records = await ipcMain.invoke(IPC_CHANNELS.RECORDS_LIST);
+    expect(records).toHaveLength(1);
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.RECORDS_DELETE, { id: '../bad' })
+    ).rejects.toThrow();
+
+    const deletedRecord = await ipcMain.invoke(IPC_CHANNELS.RECORDS_DELETE, { id: 'r-ipc' });
+    expect(deletedRecord).toEqual({ deleted: true, id: 'r-ipc' });
+  });
+
+  it('validates artifacts:menuSelect and artifacts:list with Zod', async () => {
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.ARTIFACTS_MENU_SELECT, { artifactId: '', optionId: 'a' })
+    ).rejects.toThrow();
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.ARTIFACTS_LIST, { sessionId: '../bad' })
+    ).rejects.toThrow();
+
+    const list = await ipcMain.invoke(IPC_CHANNELS.ARTIFACTS_LIST, { sessionId: 'sess-1' });
+    expect(list).toEqual([]);
   });
 });

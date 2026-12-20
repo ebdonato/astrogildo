@@ -21,6 +21,22 @@ import {
   type AvatarState,
   type SessionRuntimeState
 } from '../realtime/RealtimeOrchestrator';
+import {
+  ArtifactSchema,
+  type Artifact
+} from '../store/ArtifactStore';
+import {
+  DataRecordSchema,
+  DataRecordUpsertInputSchema,
+  NoteSchema,
+  NoteUpsertInputSchema,
+  SafeIdSchema,
+  type DataRecord,
+  type DataRecordUpsertInput,
+  type Note,
+  type NoteUpsertInput
+} from '../store/NotesRecordsStore';
+import type { ArtifactEvent } from '../tools/ToolRouter';
 
 export const IPC_CHANNELS = {
   SETTINGS_GET: 'settings:get',
@@ -36,6 +52,15 @@ export const IPC_CHANNELS = {
   AUDIO_CONNECT_PORT: 'audio:connect-port',
   STATE_SYNC: 'state:sync',
   AVATAR_STATE: 'avatar:state',
+  ARTIFACT_EVENT: 'artifact:event',
+  ARTIFACTS_LIST: 'artifacts:list',
+  ARTIFACTS_MENU_SELECT: 'artifacts:menuSelect',
+  NOTES_LIST: 'notes:list',
+  NOTES_UPSERT: 'notes:upsert',
+  NOTES_DELETE: 'notes:delete',
+  RECORDS_LIST: 'records:list',
+  RECORDS_UPSERT: 'records:upsert',
+  RECORDS_DELETE: 'records:delete',
   DIAGNOSTICS_RUN: 'diagnostics:run',
   DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings'
 } as const;
@@ -73,6 +98,39 @@ export const DiagnosticsRunArgsSchema = z.union([
   z.tuple([DiagnosticsClientContextSchema])
 ]);
 
+export const ArtifactsListArgsSchema = z.tuple([
+  z
+    .object({
+      sessionId: SafeIdSchema
+    })
+    .strict()
+]);
+
+export const ArtifactsListResponseSchema = z.array(ArtifactSchema);
+
+export const ArtifactsMenuSelectArgsSchema = z.tuple([
+  z
+    .object({
+      artifactId: SafeIdSchema,
+      optionId: z.string().trim().min(1).max(128),
+      value: z.string().trim().min(1).max(500).optional()
+    })
+    .strict()
+]);
+
+export const NotesListResponseSchema = z.array(NoteSchema);
+export const NotesUpsertArgsSchema = z.tuple([NoteUpsertInputSchema]);
+export const DeleteByIdArgsSchema = z.tuple([z.object({ id: SafeIdSchema }).strict()]);
+export const DeleteResultSchema = z
+  .object({
+    deleted: z.boolean(),
+    id: SafeIdSchema
+  })
+  .strict();
+
+export const RecordsListResponseSchema = z.array(DataRecordSchema);
+export const RecordsUpsertArgsSchema = z.tuple([DataRecordUpsertInputSchema]);
+
 export {
   AppSettingsSchema,
   AppSettingsPatchSchema,
@@ -82,7 +140,12 @@ export {
   VoiceInputModeSchema,
   DiagnosticsClientContextSchema,
   EnvironmentDiagnosticReportSchema,
-  OpenMicSettingsResultSchema
+  OpenMicSettingsResultSchema,
+  ArtifactSchema,
+  NoteSchema,
+  NoteUpsertInputSchema,
+  DataRecordSchema,
+  DataRecordUpsertInputSchema
 };
 export type {
   AppSettings,
@@ -91,5 +154,11 @@ export type {
   AvatarState,
   DiagnosticsClientContext,
   EnvironmentDiagnosticReport,
-  OpenMicSettingsResult
+  OpenMicSettingsResult,
+  Artifact,
+  ArtifactEvent,
+  Note,
+  NoteUpsertInput,
+  DataRecord,
+  DataRecordUpsertInput
 };

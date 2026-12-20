@@ -1,16 +1,27 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   AppSettingsPatchSchema,
+  ArtifactsListArgsSchema,
+  ArtifactsMenuSelectArgsSchema,
+  DeleteByIdArgsSchema,
   DiagnosticsClientContextSchema,
   IPC_CHANNELS,
+  NoteUpsertInputSchema,
+  DataRecordUpsertInputSchema,
   SessionSendTextArgsSchema,
   VoiceSetModeArgsSchema,
   VoiceSetMutedArgsSchema,
   type AppSettings,
   type AppSettingsPatch,
+  type Artifact,
+  type ArtifactEvent,
   type AvatarState,
+  type DataRecord,
+  type DataRecordUpsertInput,
   type DiagnosticsClientContext,
   type EnvironmentDiagnosticReport,
+  type Note,
+  type NoteUpsertInput,
   type OpenMicSettingsResult,
   type SessionRuntimeState
 } from './ipc/schemas';
@@ -44,6 +55,25 @@ export interface AstrogildoApi {
   diagnostics: {
     run: (clientContext?: DiagnosticsClientContext) => Promise<EnvironmentDiagnosticReport>;
     openMicSettings: () => Promise<OpenMicSettingsResult>;
+  };
+  artifacts: {
+    list: (sessionId: string) => Promise<Artifact[]>;
+    menuSelect: (params: {
+      artifactId: string;
+      optionId: string;
+      value?: string;
+    }) => Promise<SessionRuntimeState>;
+    onEvent: (listener: (event: ArtifactEvent) => void) => () => void;
+  };
+  notes: {
+    list: () => Promise<Note[]>;
+    upsert: (input: NoteUpsertInput) => Promise<Note>;
+    delete: (id: string) => Promise<{ deleted: boolean; id: string }>;
+  };
+  records: {
+    list: () => Promise<DataRecord[]>;
+    upsert: (input: DataRecordUpsertInput) => Promise<DataRecord>;
+    delete: (id: string) => Promise<{ deleted: boolean; id: string }>;
   };
 }
 
@@ -106,6 +136,45 @@ const api: AstrogildoApi = {
       return ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN, validated);
     },
     openMicSettings: () => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS)
+  },
+  artifacts: {
+    list: (sessionId: string) => {
+      const [payload] = ArtifactsListArgsSchema.parse([{ sessionId }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_LIST, payload);
+    },
+    menuSelect: (params) => {
+      const [payload] = ArtifactsMenuSelectArgsSchema.parse([params]);
+      return ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_MENU_SELECT, payload);
+    },
+    onEvent: (listener) => {
+      const handler = (_event: unknown, artifactEvent: ArtifactEvent) => listener(artifactEvent);
+      ipcRenderer.on(IPC_CHANNELS.ARTIFACT_EVENT, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.ARTIFACT_EVENT, handler);
+      };
+    }
+  },
+  notes: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.NOTES_LIST),
+    upsert: (input: NoteUpsertInput) => {
+      const validated = NoteUpsertInputSchema.parse(input);
+      return ipcRenderer.invoke(IPC_CHANNELS.NOTES_UPSERT, validated);
+    },
+    delete: (id: string) => {
+      const [payload] = DeleteByIdArgsSchema.parse([{ id }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.NOTES_DELETE, payload);
+    }
+  },
+  records: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.RECORDS_LIST),
+    upsert: (input: DataRecordUpsertInput) => {
+      const validated = DataRecordUpsertInputSchema.parse(input);
+      return ipcRenderer.invoke(IPC_CHANNELS.RECORDS_UPSERT, validated);
+    },
+    delete: (id: string) => {
+      const [payload] = DeleteByIdArgsSchema.parse([{ id }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.RECORDS_DELETE, payload);
+    }
   }
 };
 

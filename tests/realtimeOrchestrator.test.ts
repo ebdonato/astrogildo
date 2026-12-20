@@ -3,9 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ArtifactStore } from '../electron/store/ArtifactStore';
 import { LocalStore } from '../electron/store/LocalStore';
+import { NotesRecordsStore } from '../electron/store/NotesRecordsStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
 import { SessionStore } from '../electron/store/SessionStore';
+import { ToolRouter } from '../electron/tools/ToolRouter';
 import {
   OpenAIRealtimeAdapter,
   type WebSocketLike
@@ -253,6 +256,75 @@ describe('RealtimeOrchestrator', () => {
       .map((s) => JSON.parse(s))
       .filter((m) => m.type === 'input_audio_buffer.append');
     expect(appendMsgs).toHaveLength(0);
+
+    await orchestrator.stopSession();
+  });
+
+  it('transitions AvatarState to working during tool execution, restores it, and supports menu selection', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-live-test\n'
+    );
+    const artifactStore = new ArtifactStore(localStore);
+    const notesRecordsStore = new NotesRecordsStore(localStore);
+    const toolRouter = new ToolRouter({ artifactStore, notesRecordsStore });
+
+    let socket!: MockWebSocket;
+    const adapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapter,
+      toolRouter,
+      artifactStore
+    });
+
+    const avatarStates: AvatarState[] = [];
+    orchestrator.onAvatarStateChange((s) => avatarStates.push(s));
+
+    await orchestrator.startSession();
+    expect(orchestrator.getState().avatarState).toBe('listening');
+
+    socket.simulateServerMessage({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-123',
+      name: 'create_artifact',
+      arguments: JSON.stringify({
+        id: 'menu-1',
+        type: 'menu',
+        title: 'Escolha',
+        options: [
+          { id: 'opt-a', label: 'Opção A', value: 'Escolho a opção A' },
+          { id: 'opt-b', label: 'Opção B', value: 'Escolho a opção B' }
+        ]
+      })
+    });
+
+    // Wait for async tool execution
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(avatarStates).toContain('working');
+    expect(orchestrator.getState().avatarState).toBe('listening');
+    expect(orchestrator.getState().session?.artifactIds).toContain('menu-1');
+
+    const sentToolOutputs = socket.sent
+      .map((s) => JSON.parse(s) as { type: string; item?: { type?: string; call_id?: string } })
+      .filter((m) => m.type === 'conversation.item.create' && m.item?.type === 'function_call_output');
+    expect(sentToolOutputs).toHaveLength(1);
+    expect(sentToolOutputs[0]?.item?.call_id).toBe('call-123');
+
+    const afterMenu = await orchestrator.selectMenuOption({
+      artifactId: 'menu-1',
+      optionId: 'opt-a'
+    });
+    expect(afterMenu.session?.messages.some((m) => m.text === 'Escolho a opção A')).toBe(true);
 
     await orchestrator.stopSession();
   });

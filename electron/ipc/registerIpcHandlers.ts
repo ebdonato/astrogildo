@@ -1,15 +1,28 @@
 import { z } from 'zod';
 import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
+import { ArtifactStore } from '../store/ArtifactStore';
 import { LocalStore } from '../store/LocalStore';
+import { NotesRecordsStore } from '../store/NotesRecordsStore';
 import { SecretsManager } from '../store/SecretsManager';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
+  ArtifactsListArgsSchema,
+  ArtifactsListResponseSchema,
+  ArtifactsMenuSelectArgsSchema,
+  DataRecordSchema,
+  DeleteByIdArgsSchema,
+  DeleteResultSchema,
   DiagnosticsRunArgsSchema,
   EnvironmentDiagnosticReportSchema,
   IPC_CHANNELS,
   NoArgsSchema,
+  NoteSchema,
+  NotesListResponseSchema,
+  NotesUpsertArgsSchema,
   OpenMicSettingsResultSchema,
+  RecordsListResponseSchema,
+  RecordsUpsertArgsSchema,
   SecretsStatusSchema,
   SessionRuntimeStateSchema,
   SessionSendTextArgsSchema,
@@ -33,6 +46,8 @@ export interface RegisterIpcDependencies {
   secretsManager: SecretsManager;
   diagnosticsService: DiagnosticsService;
   orchestrator?: RealtimeOrchestrator;
+  artifactStore?: ArtifactStore;
+  notesRecordsStore?: NotesRecordsStore;
 }
 
 function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.ZodTypeAny>(
@@ -57,7 +72,9 @@ export function registerIpcHandlers({
   localStore,
   secretsManager,
   diagnosticsService,
-  orchestrator
+  orchestrator,
+  artifactStore,
+  notesRecordsStore
 }: RegisterIpcDependencies): void {
   registerValidatedChannel(
     ipcMain,
@@ -154,6 +171,80 @@ export function registerIpcHandlers({
       VoiceSetMutedArgsSchema,
       SessionRuntimeStateSchema,
       ([{ muted }]) => orchestrator.setMuted(muted)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.ARTIFACTS_MENU_SELECT,
+      ArtifactsMenuSelectArgsSchema,
+      SessionRuntimeStateSchema,
+      ([selection]) => orchestrator.selectMenuOption(selection)
+    );
+  }
+
+  if (artifactStore) {
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.ARTIFACTS_LIST,
+      ArtifactsListArgsSchema,
+      ArtifactsListResponseSchema,
+      ([{ sessionId }]) => artifactStore.listSessionArtifacts(sessionId)
+    );
+  }
+
+  if (notesRecordsStore) {
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.NOTES_LIST,
+      NoArgsSchema,
+      NotesListResponseSchema,
+      () => notesRecordsStore.listNotes()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.NOTES_UPSERT,
+      NotesUpsertArgsSchema,
+      NoteSchema,
+      ([input]) => notesRecordsStore.upsertNote(input)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.NOTES_DELETE,
+      DeleteByIdArgsSchema,
+      DeleteResultSchema,
+      async ([{ id }]) => ({
+        deleted: await notesRecordsStore.deleteNote(id),
+        id
+      })
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.RECORDS_LIST,
+      NoArgsSchema,
+      RecordsListResponseSchema,
+      () => notesRecordsStore.listRecords()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.RECORDS_UPSERT,
+      RecordsUpsertArgsSchema,
+      DataRecordSchema,
+      ([input]) => notesRecordsStore.upsertRecord(input)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.RECORDS_DELETE,
+      DeleteByIdArgsSchema,
+      DeleteResultSchema,
+      async ([{ id }]) => ({
+        deleted: await notesRecordsStore.deleteRecord(id),
+        id
+      })
     );
   }
 }
