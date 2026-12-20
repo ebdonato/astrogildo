@@ -8,6 +8,7 @@ import { LocalStore } from '../electron/store/LocalStore';
 import { NotesRecordsStore } from '../electron/store/NotesRecordsStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
 import { SessionStore } from '../electron/store/SessionStore';
+import { ThumbnailBoardStore } from '../electron/store/ThumbnailBoardStore';
 import { RealtimeOrchestrator } from '../electron/realtime/RealtimeOrchestrator';
 import { OpenAIRealtimeAdapter } from '../electron/realtime/OpenAIRealtimeAdapter';
 import {
@@ -46,6 +47,7 @@ describe('IPC Zod validation & handlers', () => {
   let notesRecordsStore: NotesRecordsStore;
   let secretsManager: SecretsManager;
   let sessionStore: SessionStore;
+  let thumbnailBoardStore: ThumbnailBoardStore;
   let orchestrator: RealtimeOrchestrator;
   let diagnosticsService: DiagnosticsService;
   let openExternalSpy: ReturnType<typeof vi.fn<(uri: string) => Promise<void>>>;
@@ -59,6 +61,7 @@ describe('IPC Zod validation & handlers', () => {
     secretsManager = new SecretsManager(path.join(tempDir, '.env.local'));
     await secretsManager.reload();
     sessionStore = new SessionStore(localStore);
+    thumbnailBoardStore = new ThumbnailBoardStore(localStore);
     orchestrator = new RealtimeOrchestrator({
       localStore,
       sessionStore,
@@ -84,7 +87,14 @@ describe('IPC Zod validation & handlers', () => {
       diagnosticsService,
       orchestrator,
       artifactStore,
-      notesRecordsStore
+      notesRecordsStore,
+      thumbnailBoardStore,
+      copyPngToClipboard: async () => {},
+      exportPngWithDialog: async (buffer, defaultName) => {
+        const dest = path.join(tempDir, defaultName);
+        await fs.writeFile(dest, buffer);
+        return dest;
+      }
     });
   });
 
@@ -331,5 +341,42 @@ describe('IPC Zod validation & handlers', () => {
 
     const list = await ipcMain.invoke(IPC_CHANNELS.ARTIFACTS_LIST, { sessionId: 'sess-1' });
     expect(list).toEqual([]);
+  });
+
+  it('validates thumbnails:getBoard, thumbnails:revert, thumbnails:export, and thumbnails:copy with Zod', async () => {
+    const emptyBoard = await ipcMain.invoke(IPC_CHANNELS.THUMBNAILS_GET_BOARD);
+    expect(emptyBoard).toEqual({ nextNumber: 1, cards: [] });
+
+    await thumbnailBoardStore.createThumbnail({
+      title: 'Thumb 1',
+      prompt: 'v1',
+      provider: 'openai',
+      imageBuffer: Buffer.from('png-1')
+    });
+    await thumbnailBoardStore.editThumbnail({
+      target: 1,
+      prompt: 'v2',
+      provider: 'gemini',
+      imageBuffer: Buffer.from('png-2')
+    });
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.THUMBNAILS_REVERT, { number: 0, versionId: 'v1' })
+    ).rejects.toThrow();
+
+    const revertedBoard = await ipcMain.invoke(IPC_CHANNELS.THUMBNAILS_REVERT, {
+      number: 1,
+      versionId: 'v1'
+    });
+    expect(revertedBoard).toMatchObject({
+      nextNumber: 2,
+      cards: [{ number: 1, currentVersionId: 'v1' }]
+    });
+
+    const exported = await ipcMain.invoke(IPC_CHANNELS.THUMBNAILS_EXPORT, { number: 1 });
+    expect(exported).toMatchObject({ exported: true });
+
+    const copied = await ipcMain.invoke(IPC_CHANNELS.THUMBNAILS_COPY, { number: 1 });
+    expect(copied).toEqual({ copied: true });
   });
 });

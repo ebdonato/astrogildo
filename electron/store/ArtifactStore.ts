@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { LocalStore } from './LocalStore';
 import { SafeIdSchema } from './NotesRecordsStore';
+import { ImageProviderSchema } from './settingsSchema';
 
 export const MenuOptionSchema = z
   .object({
@@ -68,11 +69,23 @@ export const ProgressArtifactSchema = z
   })
   .strict();
 
+export const ImageArtifactSchema = z
+  .object({
+    ...BaseArtifactFields,
+    type: z.literal('image'),
+    prompt: z.string().min(1),
+    provider: ImageProviderSchema,
+    model: z.string().trim().min(1).max(120).optional(),
+    assetPath: z.string().trim().min(1)
+  })
+  .strict();
+
 export const ArtifactSchema = z.discriminatedUnion('type', [
   MarkdownArtifactSchema,
   MenuArtifactSchema,
   MermaidArtifactSchema,
-  ProgressArtifactSchema
+  ProgressArtifactSchema,
+  ImageArtifactSchema
 ]);
 
 export const ArtifactCreateInputSchema = z.discriminatedUnion('type', [
@@ -116,6 +129,18 @@ export const ArtifactCreateInputSchema = z.discriminatedUnion('type', [
       message: z.string().max(500).optional(),
       steps: z.array(ProgressStepSchema).optional()
     })
+    .strict(),
+  z
+    .object({
+      id: SafeIdSchema.optional(),
+      sessionId: SafeIdSchema,
+      type: z.literal('image'),
+      title: z.string().trim().min(1).max(300),
+      prompt: z.string().min(1),
+      provider: ImageProviderSchema,
+      model: z.string().trim().min(1).max(120).optional(),
+      assetPath: z.string().trim().min(1)
+    })
     .strict()
 ]);
 
@@ -136,6 +161,7 @@ export type MarkdownArtifact = z.infer<typeof MarkdownArtifactSchema>;
 export type MenuArtifact = z.infer<typeof MenuArtifactSchema>;
 export type MermaidArtifact = z.infer<typeof MermaidArtifactSchema>;
 export type ProgressArtifact = z.infer<typeof ProgressArtifactSchema>;
+export type ImageArtifact = z.infer<typeof ImageArtifactSchema>;
 export type Artifact = z.infer<typeof ArtifactSchema>;
 export type ArtifactCreateInput = z.input<typeof ArtifactCreateInputSchema>;
 export type ProgressUpdateInput = z.infer<typeof ProgressUpdateInputSchema>;
@@ -181,6 +207,28 @@ export class ArtifactStore {
   async getArtifact(sessionId: string, artifactId: string): Promise<Artifact | null> {
     const rel = this.getArtifactRelativePath(sessionId, artifactId);
     return this.localStore.readJson(rel, ArtifactSchema);
+  }
+
+  async saveImageBuffer(sessionId: string, fileName: string, buffer: Buffer): Promise<string> {
+    const validSessionId = SafeIdSchema.parse(sessionId);
+    const validFileName = SafeIdSchema.parse(fileName.replace(/\.png$/i, '')) + '.png';
+    const relativePath = path.posix.join(ARTIFACTS_DIR, validSessionId, validFileName);
+    const targetPath = this.localStore.resolveSafePath(relativePath);
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}-${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(tmpPath, buffer);
+    try {
+      await fs.rename(tmpPath, targetPath);
+    } catch (error) {
+      await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return relativePath;
+  }
+
+  async readAssetBuffer(relativePath: string): Promise<Buffer> {
+    const targetPath = this.localStore.resolveSafePath(relativePath);
+    return fs.readFile(targetPath);
   }
 
   async listSessionArtifacts(sessionId: string): Promise<Artifact[]> {

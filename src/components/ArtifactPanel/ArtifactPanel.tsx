@@ -6,11 +6,14 @@ import type {
   Note,
   NoteUpsertInput
 } from '../../../electron/store/NotesRecordsStore';
+import type { ThumbnailBoard } from '../../../electron/store/ThumbnailBoardStore';
+import { ImageArtifactView } from './ImageArtifactView';
 import { MarkdownArtifactView } from './MarkdownArtifactView';
 import { MenuArtifactView } from './MenuArtifactView';
 import { MermaidArtifactView } from './MermaidArtifactView';
 import { NotesRecordsView } from './NotesRecordsView';
 import { ProgressArtifactView } from './ProgressArtifactView';
+import { ThumbnailBoardView } from './ThumbnailBoardView';
 
 export type ArtifactPanelTab = 'session' | 'notes_records' | 'thumbnails';
 
@@ -19,11 +22,17 @@ export interface ArtifactPanelProps {
   artifacts: Artifact[];
   notes: Note[];
   records: DataRecord[];
+  thumbnailBoard?: ThumbnailBoard;
   onMenuSelect: (artifactId: string, option: MenuOption) => Promise<void>;
+  onCopyImage?: (sessionId: string, artifactId: string) => Promise<void>;
+  onExportImage?: (sessionId: string, artifactId: string) => Promise<void>;
   onUpsertNote: (input: NoteUpsertInput) => Promise<void>;
   onDeleteNote: (id: string) => Promise<void>;
   onUpsertRecord: (input: DataRecordUpsertInput) => Promise<void>;
   onDeleteRecord: (id: string) => Promise<void>;
+  onRevertThumbnailVersion?: (number: number, versionId: string) => Promise<void>;
+  onCopyThumbnail?: (number: number) => Promise<void>;
+  onExportThumbnail?: (number: number) => Promise<void>;
   thumbnailBoardSlot?: React.ReactNode;
 }
 
@@ -36,11 +45,17 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   artifacts,
   notes,
   records,
+  thumbnailBoard,
   onMenuSelect,
+  onCopyImage,
+  onExportImage,
   onUpsertNote,
   onDeleteNote,
   onUpsertRecord,
   onDeleteRecord,
+  onRevertThumbnailVersion,
+  onCopyThumbnail,
+  onExportThumbnail,
   thumbnailBoardSlot
 }) => {
   const [activeTab, setActiveTab] = useState<ArtifactPanelTab>('session');
@@ -88,7 +103,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
           className={`tab-btn ${activeTab === 'thumbnails' ? 'active' : ''}`}
           onClick={() => setActiveTab('thumbnails')}
         >
-          Thumbnails
+          Thumbnails{thumbnailBoard ? ` (${thumbnailBoard.cards.length})` : ''}
         </button>
       </div>
 
@@ -135,6 +150,14 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                     <ProgressArtifactView artifact={activeArtifact} />
                   ) : null}
 
+                  {activeArtifact.type === 'image' ? (
+                    <ImageArtifactView
+                      artifact={activeArtifact}
+                      onCopyImage={onCopyImage}
+                      onExportImage={onExportImage}
+                    />
+                  ) : null}
+
                   {activeArtifact.type === 'menu' ? (
                     <MenuArtifactView
                       artifact={activeArtifact}
@@ -163,11 +186,14 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
 
         {activeTab === 'thumbnails' ? (
           thumbnailBoardSlot ?? (
-            <div className="thumbnail-slot-placeholder">
-              <p className="transcript-empty">
-                ThumbnailBoard disponível na próxima etapa (Ticket 08).
-              </p>
-            </div>
+            <ThumbnailBoardView
+              board={thumbnailBoard ?? { nextNumber: 1, cards: [] }}
+              onRevertVersion={
+                onRevertThumbnailVersion ?? (async () => undefined)
+              }
+              onCopyThumbnail={onCopyThumbnail ?? (async () => undefined)}
+              onExportThumbnail={onExportThumbnail ?? (async () => undefined)}
+            />
           )
         ) : null}
       </div>

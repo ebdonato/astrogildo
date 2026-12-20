@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   AppSettingsPatchSchema,
+  ArtifactImageActionArgsSchema,
   ArtifactsListArgsSchema,
   ArtifactsMenuSelectArgsSchema,
   DeleteByIdArgsSchema,
@@ -11,6 +12,8 @@ import {
   NoteUpsertInputSchema,
   DataRecordUpsertInputSchema,
   SessionSendTextArgsSchema,
+  ThumbnailsNumberArgsSchema,
+  ThumbnailsRevertArgsSchema,
   VoiceSetModeArgsSchema,
   VoiceSetMutedArgsSchema,
   type AppSettings,
@@ -28,7 +31,8 @@ import {
   type OpenMicSettingsResult,
   type Personality,
   type SavePersonalityInput,
-  type SessionRuntimeState
+  type SessionRuntimeState,
+  type ThumbnailBoard
 } from './ipc/schemas';
 import type { VoiceInputMode } from './realtime/OpenAIRealtimeAdapter';
 import type { SecretsStatus } from './store/SecretsManager';
@@ -73,6 +77,11 @@ export interface AstrogildoApi {
       optionId: string;
       value?: string;
     }) => Promise<SessionRuntimeState>;
+    copyImage: (sessionId: string, artifactId: string) => Promise<{ copied: boolean }>;
+    exportImage: (
+      sessionId: string,
+      artifactId: string
+    ) => Promise<{ exported: boolean; filePath?: string }>;
     onEvent: (listener: (event: ArtifactEvent) => void) => () => void;
   };
   notes: {
@@ -84,6 +93,12 @@ export interface AstrogildoApi {
     list: () => Promise<DataRecord[]>;
     upsert: (input: DataRecordUpsertInput) => Promise<DataRecord>;
     delete: (id: string) => Promise<{ deleted: boolean; id: string }>;
+  };
+  thumbnails: {
+    getBoard: () => Promise<ThumbnailBoard>;
+    revert: (number: number, versionId: string) => Promise<ThumbnailBoard>;
+    exportPng: (number: number) => Promise<{ exported: boolean; filePath?: string }>;
+    copy: (number: number) => Promise<{ copied: boolean }>;
   };
 }
 
@@ -167,6 +182,14 @@ const api: AstrogildoApi = {
       const [payload] = ArtifactsMenuSelectArgsSchema.parse([params]);
       return ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_MENU_SELECT, payload);
     },
+    copyImage: (sessionId: string, artifactId: string) => {
+      const [payload] = ArtifactImageActionArgsSchema.parse([{ sessionId, artifactId }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_COPY_IMAGE, payload);
+    },
+    exportImage: (sessionId: string, artifactId: string) => {
+      const [payload] = ArtifactImageActionArgsSchema.parse([{ sessionId, artifactId }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_EXPORT_IMAGE, payload);
+    },
     onEvent: (listener) => {
       const handler = (_event: unknown, artifactEvent: ArtifactEvent) => listener(artifactEvent);
       ipcRenderer.on(IPC_CHANNELS.ARTIFACT_EVENT, handler);
@@ -195,6 +218,21 @@ const api: AstrogildoApi = {
     delete: (id: string) => {
       const [payload] = DeleteByIdArgsSchema.parse([{ id }]);
       return ipcRenderer.invoke(IPC_CHANNELS.RECORDS_DELETE, payload);
+    }
+  },
+  thumbnails: {
+    getBoard: () => ipcRenderer.invoke(IPC_CHANNELS.THUMBNAILS_GET_BOARD),
+    revert: (number: number, versionId: string) => {
+      const [payload] = ThumbnailsRevertArgsSchema.parse([{ number, versionId }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.THUMBNAILS_REVERT, payload);
+    },
+    exportPng: (number: number) => {
+      const [payload] = ThumbnailsNumberArgsSchema.parse([{ number }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.THUMBNAILS_EXPORT, payload);
+    },
+    copy: (number: number) => {
+      const [payload] = ThumbnailsNumberArgsSchema.parse([{ number }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.THUMBNAILS_COPY, payload);
     }
   }
 };
