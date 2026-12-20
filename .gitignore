@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-electron/
+data/
+.env.local
+.worktrees/
+*.tsbuildinfo
+.DS_Store
