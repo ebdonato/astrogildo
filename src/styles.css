@@ -83,6 +83,32 @@ body,
   background: var(--warning);
 }
 
+.badge-dot.danger {
+  background: var(--danger);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 24px;
+  background: rgba(251, 191, 36, 0.12);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.35);
+  font-size: 13px;
+}
+
+.alert-banner-content {
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
 .btn {
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -275,4 +301,64 @@ body,
   gap: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
+}
+
+/* Settings Tabs & EnvironmentDiagnostic */
+.settings-tabs {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 10px;
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tab-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.diagnostics-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diag-timestamp {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.diag-description {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.diag-device-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.diag-actions {
+  display: flex;
+  justify-content: flex-start;
 }

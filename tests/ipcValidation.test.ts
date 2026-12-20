@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DiagnosticsService } from '../electron/diagnostics/DiagnosticsService';
 import { LocalStore } from '../electron/store/LocalStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
 import {
@@ -37,6 +38,8 @@ describe('IPC Zod validation & handlers', () => {
   let tempDir: string;
   let localStore: LocalStore;
   let secretsManager: SecretsManager;
+  let diagnosticsService: DiagnosticsService;
+  let openExternalSpy: ReturnType<typeof vi.fn<(uri: string) => Promise<void>>>;
   let ipcMain: FakeIpcMain;
 
   beforeEach(async () => {
@@ -44,21 +47,34 @@ describe('IPC Zod validation & handlers', () => {
     localStore = new LocalStore(tempDir);
     secretsManager = new SecretsManager(path.join(tempDir, '.env.local'));
     await secretsManager.reload();
+    openExternalSpy = vi.fn(async () => {});
+    diagnosticsService = new DiagnosticsService({
+      secretsManager,
+      detectUac: async () => ({
+        level: 'standard',
+        label: 'Usuário Padrão',
+        uipiImpact: 'ElevatedWindowBlock'
+      }),
+      getMicAccessStatus: () => 'granted',
+      openExternal: openExternalSpy
+    });
     ipcMain = new FakeIpcMain();
-    registerIpcHandlers({ ipcMain, localStore, secretsManager });
+    registerIpcHandlers({ ipcMain, localStore, secretsManager, diagnosticsService });
   });
 
   afterEach(async () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  it('registers all expected settings and secrets IPC channels', () => {
+  it('registers all expected settings, secrets, and diagnostics IPC channels', () => {
     expect(ipcMain.registeredChannels()).toEqual(
       expect.arrayContaining([
         IPC_CHANNELS.SETTINGS_GET,
         IPC_CHANNELS.SETTINGS_UPDATE,
         IPC_CHANNELS.SECRETS_STATUS,
-        IPC_CHANNELS.SECRETS_RELOAD
+        IPC_CHANNELS.SECRETS_RELOAD,
+        IPC_CHANNELS.DIAGNOSTICS_RUN,
+        IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS
       ])
     );
   });
@@ -128,6 +144,37 @@ describe('IPC Zod validation & handlers', () => {
 
     await expect(
       ipcMain.invoke(IPC_CHANNELS.SECRETS_RELOAD, { force: 'invalid-arg' })
+    ).rejects.toThrow();
+  });
+
+  it('validates diagnostics:run and diagnostics:openMicSettings with Zod', async () => {
+    const report = await ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN);
+    expect(report).toMatchObject({
+      uac: { level: 'standard' },
+      microphone: { status: 'granted' },
+      secrets: { openai: false, gemini: false, exa: false, brave: false }
+    });
+
+    const withDevices = await ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN, {
+      devices: [{ deviceId: 'default', label: 'Microfone USB' }]
+    });
+    expect(withDevices).toMatchObject({
+      microphone: {
+        status: 'granted',
+        devices: [{ deviceId: 'default', label: 'Microfone USB' }]
+      }
+    });
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_RUN, { invalidField: true })
+    ).rejects.toThrow();
+
+    const micRes = await ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS);
+    expect(micRes).toEqual({ ok: true });
+    expect(openExternalSpy).toHaveBeenCalledWith('ms-settings:privacy-microphone');
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.DIAGNOSTICS_OPEN_MIC_SETTINGS, 'unexpected')
     ).rejects.toThrow();
   });
 });

@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
+import type { EnvironmentDiagnosticReport } from '../../../electron/diagnostics/DiagnosticsService';
 import type { AppSettings, AppSettingsPatch } from '../../../electron/store/settingsSchema';
 import type { SecretsStatus } from '../../../electron/store/SecretsManager';
+import { EnvironmentDiagnosticPanel } from './EnvironmentDiagnosticPanel';
+
+export type SettingsTab = 'general' | 'diagnostics';
 
 export interface SettingsModalProps {
   settings: AppSettings;
   secretsStatus: SecretsStatus;
+  diagnostics: EnvironmentDiagnosticReport | null;
+  diagnosticsLoading: boolean;
+  initialTab?: SettingsTab;
   onSave: (patch: AppSettingsPatch) => Promise<void>;
   onReloadSecrets: () => Promise<void>;
+  onRunDiagnostics: () => Promise<void>;
+  onOpenMicSettings: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -20,10 +29,16 @@ const SECRET_LABELS: Array<{ key: keyof SecretsStatus; label: string; envVar: st
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   secretsStatus,
+  diagnostics,
+  diagnosticsLoading,
+  initialTab = 'general',
   onSave,
   onReloadSecrets,
+  onRunDiagnostics,
+  onOpenMicSettings,
   onClose
 }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [voiceProvider, setVoiceProvider] = useState(settings.providers.voice);
   const [imageProvider, setImageProvider] = useState(settings.providers.image);
   const [searchProvider, setSearchProvider] = useState(settings.providers.search);
@@ -79,6 +94,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             Fechar
           </button>
         </div>
+
+        <div className="settings-tabs" role="tablist" aria-label="Seções de Configurações">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'general'}
+            className={`tab-btn ${activeTab === 'general' ? 'active' : ''}`}
+            onClick={() => setActiveTab('general')}
+          >
+            Provedores &amp; Atalhos
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'diagnostics'}
+            className={`tab-btn ${activeTab === 'diagnostics' ? 'active' : ''}`}
+            onClick={() => setActiveTab('diagnostics')}
+          >
+            EnvironmentDiagnostic
+            {diagnostics && diagnostics.criticalIssues.length > 0 ? (
+              <span className="badge-dot danger" aria-label="Pendência crítica" />
+            ) : null}
+          </button>
+        </div>
+
+        {activeTab === 'diagnostics' ? (
+          <EnvironmentDiagnosticPanel
+            report={diagnostics}
+            secretsStatus={secretsStatus}
+            loading={diagnosticsLoading}
+            onRunDiagnostics={onRunDiagnostics}
+            onOpenMicSettings={onOpenMicSettings}
+            onReloadSecrets={onReloadSecrets}
+          />
+        ) : (
+          <>
 
         <section className="settings-section">
           <div className="status-row">
@@ -242,14 +293,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>Restaurar MainWindow automaticamente ao gerar novo Artifact</span>
           </label>
         </section>
+          </>
+        )}
 
         <div className="modal-footer">
           <button type="button" className="btn" onClick={onClose}>
-            Cancelar
+            {activeTab === 'diagnostics' ? 'Fechar' : 'Cancelar'}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Salvando...' : 'Salvar Configurações'}
-          </button>
+          {activeTab === 'general' ? (
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Salvando...' : 'Salvar Configurações'}
+            </button>
+          ) : null}
         </div>
       </form>
     </div>
