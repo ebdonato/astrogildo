@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { ArtifactStore } from '../store/ArtifactStore';
 import { PushToTalkStateMachine } from '../hotkeys/PushToTalkStateMachine';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
@@ -12,6 +13,7 @@ import {
 import { VoiceInputModeSchema, type AppSettings } from '../store/settingsSchema';
 import { BUILTIN_PRESETS, PersonalityManager } from '../personalities/PersonalityManager';
 import { composeSystemPrompt } from '../personalities/promptComposer';
+import { ToolRouter } from '../tools/ToolRouter';
 import { GeminiLiveAdapter } from './GeminiLiveAdapter';
 import { OpenAIRealtimeAdapter } from './OpenAIRealtimeAdapter';
 import {
@@ -66,6 +68,8 @@ export interface RealtimeOrchestratorOptions {
     instructions: string;
     sessionContext: string;
   }) => Promise<void>;
+  toolRouter?: ToolRouter;
+  artifactStore?: ArtifactStore;
 }
 
 const DEFAULT_OPENAI_REALTIME_MODEL = 'gpt-4o-realtime-preview';
@@ -112,6 +116,8 @@ export class RealtimeOrchestrator {
     instructions: string;
     sessionContext: string;
   }) => Promise<void>;
+  private readonly toolRouter?: ToolRouter;
+  private readonly artifactStore?: ArtifactStore;
 
   private audioPort: MessagePortLike | null = null;
   private stateListeners = new Set<(state: SessionRuntimeState) => void>();
@@ -128,6 +134,8 @@ export class RealtimeOrchestrator {
   };
 
   private assistantSpeaking = false;
+  private activeToolCount = 0;
+  private preWorkingAvatarState: AvatarState = 'idle';
   private persistQueue: Promise<void> = Promise.resolve();
   private readonly pttStateMachine: PushToTalkStateMachine;
 
@@ -135,6 +143,8 @@ export class RealtimeOrchestrator {
     this.localStore = options.localStore;
     this.sessionStore = options.sessionStore;
     this.secretsManager = options.secretsManager;
+    this.toolRouter = options.toolRouter;
+    this.artifactStore = options.artifactStore;
     this.adapters = {
       openai: options.adapters?.openai ?? options.adapter ?? new OpenAIRealtimeAdapter(),
       gemini: options.adapters?.gemini ?? new GeminiLiveAdapter()
@@ -310,7 +320,8 @@ export class RealtimeOrchestrator {
         apiKey,
         model,
         voiceInputMode: settings.voiceInputMode,
-        instructions
+        instructions,
+        tools: this.toolRouter?.getToolDefinitions() as unknown as Array<Record<string, unknown>>
       });
       await this.persistCurrentSession(settings.sessionRetentionCount);
       this.setAvatarState(this.resolveReadyAvatarState());
@@ -559,6 +570,61 @@ export class RealtimeOrchestrator {
     this.activeAdapter.commitAudioAndRespond();
   }
 
+  setWorkingState(working: boolean): void {
+    if (working) {
+      if (this.activeToolCount === 0 && this.state.avatarState !== 'working') {
+        this.preWorkingAvatarState = this.state.avatarState;
+      }
+      this.activeToolCount += 1;
+      this.setAvatarState('working');
+      return;
+    }
+
+    this.activeToolCount = Math.max(0, this.activeToolCount - 1);
+    if (this.activeToolCount === 0 && this.state.avatarState === 'working') {
+      if (!this.state.active) {
+        this.setAvatarState('idle');
+      } else if (this.assistantSpeaking) {
+        this.setAvatarState('speaking');
+      } else if (this.state.muted) {
+        this.setAvatarState('idle');
+      } else {
+        this.setAvatarState(
+          this.preWorkingAvatarState !== 'working' ? this.preWorkingAvatarState : 'listening'
+        );
+      }
+    }
+  }
+
+  async selectMenuOption(params: {
+    artifactId: string;
+    optionId: string;
+    value?: string;
+  }): Promise<SessionRuntimeState> {
+    if (!this.state.active || !this.state.session) {
+      throw new Error('Nenhuma Session ativa para enviar seleção de menu.');
+    }
+
+    let resolvedText = params.value?.trim() || '';
+    if (this.artifactStore) {
+      const updated = await this.artifactStore.markMenuSelected(
+        this.state.session.id,
+        params.artifactId,
+        params.optionId
+      );
+      if (updated && !resolvedText) {
+        const matched = updated.options.find((opt) => opt.id === params.optionId);
+        resolvedText = matched?.value ?? matched?.label ?? params.optionId;
+      }
+    }
+
+    if (!resolvedText) {
+      resolvedText = params.optionId;
+    }
+
+    return this.sendText(resolvedText);
+  }
+
   private handlePortMessage(data: unknown): void {
     if (!data) {
       return;
@@ -655,6 +721,9 @@ export class RealtimeOrchestrator {
         this.emitState();
         void this.persistWithDefaultRetention();
         break;
+      case 'tool_call':
+        void this.handleToolCall(event.callId, event.name, event.arguments);
+        break;
       case 'response_done':
         this.assistantSpeaking = false;
         if (this.state.active) {
@@ -682,6 +751,58 @@ export class RealtimeOrchestrator {
         }
         break;
     }
+  }
+
+  private async handleToolCall(callId: string, name: string, args: unknown): Promise<void> {
+    if (!this.toolRouter) {
+      this.activeAdapter.sendToolResult?.(callId, {
+        ok: false,
+        error: 'ToolRouter is not configured.'
+      });
+      return;
+    }
+
+    this.setWorkingState(true);
+    try {
+      const result = await this.toolRouter.executeTool({
+        name,
+        arguments: args,
+        sessionId: this.state.session?.id
+      });
+
+      if (
+        result.ok &&
+        name === 'create_artifact' &&
+        result.data &&
+        typeof result.data === 'object' &&
+        'id' in result.data &&
+        typeof (result.data as { id?: unknown }).id === 'string'
+      ) {
+        this.recordArtifactId((result.data as { id: string }).id);
+      }
+
+      this.activeAdapter.sendToolResult?.(callId, result);
+    } finally {
+      this.setWorkingState(false);
+    }
+  }
+
+  private recordArtifactId(artifactId: string): void {
+    if (!this.state.session) {
+      return;
+    }
+    if (this.state.session.artifactIds.includes(artifactId)) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      session: {
+        ...this.state.session,
+        artifactIds: [...this.state.session.artifactIds, artifactId]
+      }
+    };
+    this.emitState();
+    void this.persistWithDefaultRetention();
   }
 
   private sendClearPlaybackBuffer(): void {

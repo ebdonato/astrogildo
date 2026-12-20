@@ -9,9 +9,17 @@ import type {
   Personality,
   SavePersonalityInput
 } from '../electron/personalities/PersonalityManager';
+import type { Artifact, MenuOption } from '../electron/store/ArtifactStore';
+import type {
+  DataRecord,
+  DataRecordUpsertInput,
+  Note,
+  NoteUpsertInput
+} from '../electron/store/NotesRecordsStore';
 import type { AppSettings, AppSettingsPatch } from '../electron/store/settingsSchema';
 import type { SecretsStatus } from '../electron/store/SecretsManager';
 import { AudioEngine } from './audio/AudioEngine';
+import { ArtifactPanel } from './components/ArtifactPanel/ArtifactPanel';
 import { Avatar, type AvatarState } from './components/Avatar/Avatar';
 import { SettingsModal, type SettingsTab } from './components/Settings/SettingsModal';
 
@@ -78,6 +86,9 @@ export const App: React.FC = () => {
   const [personalities, setPersonalities] = useState<Personality[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [records, setRecords] = useState<DataRecord[]>([]);
 
   const runDiagnostics = useCallback(async () => {
     if (!window.astrogildo) {
@@ -103,13 +114,23 @@ export const App: React.FC = () => {
         return;
       }
       const clientContext = await collectMicrophoneContext();
-      const [loadedSettings, loadedSecrets, loadedSession, diagReport, loadedPersonalities] =
+      const [
+        loadedSettings,
+        loadedSecrets,
+        loadedSession,
+        diagReport,
+        loadedPersonalities,
+        loadedNotes,
+        loadedRecords
+      ] =
         await Promise.all([
           window.astrogildo.settings.get(),
           window.astrogildo.secrets.status(),
           window.astrogildo.session.getState(),
           window.astrogildo.diagnostics.run(clientContext),
-          window.astrogildo.personalities.list()
+          window.astrogildo.personalities.list(),
+          window.astrogildo.notes.list(),
+          window.astrogildo.records.list()
         ]);
       if (active) {
         setSettings(loadedSettings);
@@ -117,6 +138,14 @@ export const App: React.FC = () => {
         setSessionState(loadedSession);
         setDiagnostics(diagReport);
         setPersonalities(loadedPersonalities);
+        setNotes(loadedNotes);
+        setRecords(loadedRecords);
+        if (loadedSession.session?.id) {
+          const loadedArtifacts = await window.astrogildo.artifacts.list(loadedSession.session.id);
+          if (active) {
+            setArtifacts(loadedArtifacts);
+          }
+        }
       }
     };
     void loadInitialState();
@@ -128,14 +157,62 @@ export const App: React.FC = () => {
     const unsubAvatar = window.astrogildo?.session.onAvatarState((avatarState: AvatarState) => {
       setSessionState((prev) => ({ ...prev, avatarState }));
     });
+    const unsubArtifact = window.astrogildo?.artifacts.onEvent((event) => {
+      switch (event.type) {
+        case 'artifact_created':
+          setArtifacts((prev) =>
+            prev.some((a) => a.id === event.artifact.id)
+              ? prev.map((a) => (a.id === event.artifact.id ? event.artifact : a))
+              : [...prev, event.artifact]
+          );
+          break;
+        case 'artifact_updated':
+          setArtifacts((prev) =>
+            prev.some((a) => a.id === event.artifact.id)
+              ? prev.map((a) => (a.id === event.artifact.id ? event.artifact : a))
+              : [...prev, event.artifact]
+          );
+          break;
+        case 'note_saved':
+          setNotes((prev) => [event.note, ...prev.filter((n) => n.id !== event.note.id)]);
+          break;
+        case 'note_deleted':
+          setNotes((prev) => prev.filter((n) => n.id !== event.noteId));
+          break;
+        case 'record_saved':
+          setRecords((prev) => [event.record, ...prev.filter((r) => r.id !== event.record.id)]);
+          break;
+        case 'record_deleted':
+          setRecords((prev) => prev.filter((r) => r.id !== event.recordId));
+          break;
+      }
+    });
 
     return () => {
       active = false;
       unsubState?.();
       unsubAvatar?.();
+      unsubArtifact?.();
       void audioEngineRef.current?.stop();
     };
   }, []);
+
+  const currentSessionId = sessionState.session?.id ?? null;
+  useEffect(() => {
+    let active = true;
+    if (!window.astrogildo || !currentSessionId) {
+      setArtifacts([]);
+      return;
+    }
+    void window.astrogildo.artifacts.list(currentSessionId).then((items) => {
+      if (active) {
+        setArtifacts(items);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentSessionId]);
 
   const handleSaveSettings = async (patch: AppSettingsPatch) => {
     if (!window.astrogildo) {
@@ -266,6 +343,66 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleMenuSelect = async (artifactId: string, option: MenuOption) => {
+    if (!window.astrogildo || !sessionState.active) {
+      return;
+    }
+    setLocalError(null);
+    try {
+      const updated = await window.astrogildo.artifacts.menuSelect({
+        artifactId,
+        optionId: option.id,
+        value: option.value
+      });
+      setSessionState(updated);
+      setArtifacts((prev) =>
+        prev.map((item) =>
+          item.id === artifactId && item.type === 'menu'
+            ? { ...item, selectedOptionId: option.id }
+            : item
+        )
+      );
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleUpsertNote = async (input: NoteUpsertInput) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const saved = await window.astrogildo.notes.upsert(input);
+    setNotes((prev) => [saved, ...prev.filter((n) => n.id !== saved.id)]);
+  };
+
+  const handleDeleteNote = async (id: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const res = await window.astrogildo.notes.delete(id);
+    if (res.deleted) {
+      setNotes((prev) => prev.filter((n) => n.id !== id));
+    }
+  };
+
+  const handleUpsertRecord = async (input: DataRecordUpsertInput) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const saved = await window.astrogildo.records.upsert(input);
+    setRecords((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+  };
+
+  const handleDeleteRecord = async (id: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const res = await window.astrogildo.records.delete(id);
+    if (res.deleted) {
+      setRecords((prev) => prev.filter((r) => r.id !== id));
+    }
+  };
+
   const hasAnyVoiceKey = secretsStatus.openai || secretsStatus.gemini;
   const activeRms =
     sessionState.avatarState === 'speaking'
@@ -373,6 +510,18 @@ export const App: React.FC = () => {
         </section>
 
         <aside className="artifact-panel-placeholder" aria-label="Session e ArtifactPanel">
+          <ArtifactPanel
+            sessionActive={sessionState.active}
+            artifacts={artifacts}
+            notes={notes}
+            records={records}
+            onMenuSelect={handleMenuSelect}
+            onUpsertNote={handleUpsertNote}
+            onDeleteNote={handleDeleteNote}
+            onUpsertRecord={handleUpsertRecord}
+            onDeleteRecord={handleDeleteRecord}
+          />
+
           <h2 className="panel-heading">Histórico da Session</h2>
           <div className="transcript-list">
             {messages.length === 0 && !sessionState.streamingAssistantText ? (

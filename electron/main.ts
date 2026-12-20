@@ -20,9 +20,12 @@ import { PersonalityManager } from './personalities/PersonalityManager';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
 import { buildCspHeader } from './security/csp';
 import { getMainWindowWebPreferences } from './security/windowConfig';
+import { ArtifactStore } from './store/ArtifactStore';
 import { LocalStore } from './store/LocalStore';
+import { NotesRecordsStore } from './store/NotesRecordsStore';
 import { SecretsManager } from './store/SecretsManager';
 import { SessionStore } from './store/SessionStore';
+import { ToolRouter } from './tools/ToolRouter';
 
 let mainWindow: BrowserWindow | null = null;
 let orchestrator: RealtimeOrchestrator | null = null;
@@ -87,15 +90,30 @@ async function bootstrap(): Promise<void> {
   const localStore = new LocalStore(resolveAppDataDir());
   const sessionStore = new SessionStore(localStore);
   const personalityManager = new PersonalityManager(localStore.resolveSafePath('personalities'));
+  const artifactStore = new ArtifactStore(localStore);
+  const notesRecordsStore = new NotesRecordsStore(localStore);
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
   const initialSettings = await localStore.getSettings();
+
+  const toolRouter = new ToolRouter({
+    artifactStore,
+    notesRecordsStore
+  });
+
+  toolRouter.onArtifactEvent((event) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.ARTIFACT_EVENT, event);
+    }
+  });
 
   orchestrator = new RealtimeOrchestrator({
     localStore,
     sessionStore,
     secretsManager,
-    personalityManager
+    personalityManager,
+    toolRouter,
+    artifactStore
   });
 
   hotkeyManager = new HotkeyManager({
@@ -170,6 +188,8 @@ async function bootstrap(): Promise<void> {
     diagnosticsService,
     personalityManager,
     orchestrator,
+    artifactStore,
+    notesRecordsStore,
     onSettingsUpdated: async (updated) => {
       hotkeyManager?.updateHotkeys(updated.hotkeys);
       if (orchestrator && orchestrator.getState().voiceInputMode !== updated.voiceInputMode) {

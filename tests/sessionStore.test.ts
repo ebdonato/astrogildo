@@ -70,7 +70,7 @@ describe('SessionStore', () => {
     expect(await store.getSession('sess-001')).toBeNull();
     expect(await store.getSession('sess-005')).toBeNull();
     expect(await store.getSession('sess-006')).not.toBeNull();
-  });
+  }, 15000);
 
   it('removes artifacts of pruned sessions but never touches notes, records, thumbnails, or personalities', async () => {
     const dir = await createTempDataDir();

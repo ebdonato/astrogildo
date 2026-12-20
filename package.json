@@ -12,7 +12,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@types/dompurify": "^3.0.5",
     "@types/ws": "^8.18.2",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.2",
+    "mermaid": "^13.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "uiohook-napi": "^1.5.5",
@@ -26,6 +30,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^35.0.0",
     "esbuild": "^0.25.1",
+    "jsdom": "^31.3.0",
     "typescript": "^5.8.2",
     "vite": "^6.2.2",
     "vitest": "^3.0.9"

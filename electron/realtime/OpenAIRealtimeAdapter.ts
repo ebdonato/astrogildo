@@ -72,7 +72,8 @@ export class OpenAIRealtimeAdapter implements RealtimeAdapter {
           this.sendSessionUpdate({
             voiceInputMode: options.voiceInputMode,
             instructions: options.instructions ?? DEFAULT_REALTIME_INSTRUCTIONS,
-            voice: options.voice ?? 'alloy'
+            voice: options.voice ?? 'alloy',
+            tools: options.tools
           });
           resolve();
         }
@@ -123,6 +124,7 @@ export class OpenAIRealtimeAdapter implements RealtimeAdapter {
     voiceInputMode: VoiceInputMode;
     instructions?: string;
     voice?: string;
+    tools?: Array<Record<string, unknown>>;
   }): void {
     const turnDetection =
       params.voiceInputMode === 'toggle' ? { type: 'server_vad' } : null;
@@ -133,6 +135,9 @@ export class OpenAIRealtimeAdapter implements RealtimeAdapter {
         modalities: ['audio', 'text'],
         ...(params.instructions ? { instructions: params.instructions } : {}),
         ...(params.voice ? { voice: params.voice } : {}),
+        ...(params.tools && params.tools.length > 0
+          ? { tools: params.tools, tool_choice: 'auto' }
+          : {}),
         input_audio_format: 'pcm16',
         output_audio_format: 'pcm16',
         input_audio_transcription: { model: 'whisper-1' },
@@ -177,6 +182,18 @@ export class OpenAIRealtimeAdapter implements RealtimeAdapter {
 
   cancelResponse(): void {
     this.sendJson({ type: 'response.cancel' });
+  }
+
+  sendToolResult(callId: string, output: unknown): void {
+    this.sendJson({
+      type: 'conversation.item.create',
+      item: {
+        type: 'function_call_output',
+        call_id: callId,
+        output: JSON.stringify(output)
+      }
+    });
+    this.sendJson({ type: 'response.create' });
   }
 
   private sendJson(payload: Record<string, unknown>): void {
@@ -231,6 +248,22 @@ export class OpenAIRealtimeAdapter implements RealtimeAdapter {
           this.emit({ type: 'assistant_transcript_done', text: msg.transcript });
         }
         break;
+      case 'response.function_call_arguments.done': {
+        const callId = typeof msg.call_id === 'string' ? msg.call_id : '';
+        const name = typeof msg.name === 'string' ? msg.name : '';
+        if (callId && name) {
+          let parsedArgs: unknown = {};
+          if (typeof msg.arguments === 'string' && msg.arguments.trim().length > 0) {
+            try {
+              parsedArgs = JSON.parse(msg.arguments);
+            } catch {
+              parsedArgs = {};
+            }
+          }
+          this.emit({ type: 'tool_call', callId, name, arguments: parsedArgs });
+        }
+        break;
+      }
       case 'response.done':
         this.emit({ type: 'response_done' });
         break;

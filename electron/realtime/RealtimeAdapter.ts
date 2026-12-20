@@ -20,6 +20,7 @@ export interface RealtimeConnectOptions {
   voiceInputMode: VoiceInputMode;
   instructions?: string;
   voice?: string;
+  tools?: Array<Record<string, unknown>>;
 }
 
 export type RealtimeAdapterEvent =
@@ -31,6 +32,7 @@ export type RealtimeAdapterEvent =
   | { type: 'audio_delta'; pcm16: Uint8Array }
   | { type: 'assistant_transcript_delta'; text: string }
   | { type: 'assistant_transcript_done'; text: string }
+  | { type: 'tool_call'; callId: string; name: string; arguments: unknown }
   | { type: 'response_done' }
   | { type: 'error'; message: string }
   | { type: 'closed'; code: number; reason: string };
@@ -44,11 +46,13 @@ export interface RealtimeAdapter {
     voiceInputMode: VoiceInputMode;
     instructions?: string;
     voice?: string;
+    tools?: Array<Record<string, unknown>>;
   }): void;
   appendAudio(pcm16: Buffer | Uint8Array): void;
   commitAudioAndRespond(): void;
   sendText(text: string): void;
   cancelResponse(): void;
+  sendToolResult?(callId: string, output: unknown): void;
 }
 
 export const DEFAULT_REALTIME_INSTRUCTIONS =
