@@ -50,6 +50,11 @@ import type {
 import type { VoiceInputMode } from './realtime/OpenAIRealtimeAdapter';
 import type { SecretsStatus } from './store/SecretsManager';
 
+export interface AudioChannelHandle {
+  sendAudio: (pcm16: Uint8Array) => void;
+  close: () => void;
+}
+
 export interface AstrogildoApi {
   settings: {
     get: () => Promise<AppSettings>;
@@ -74,7 +79,9 @@ export interface AstrogildoApi {
     setMuted: (muted: boolean) => Promise<SessionRuntimeState>;
   };
   audio: {
-    connectPort: (port: MessagePort) => void;
+    openChannel: (
+      onMessage: (data: Uint8Array | { type: 'clearPlaybackBuffer' }) => void
+    ) => AudioChannelHandle;
   };
   diagnostics: {
     run: (clientContext?: DiagnosticsClientContext) => Promise<EnvironmentDiagnosticReport>;
@@ -202,8 +209,39 @@ const api: AstrogildoApi = {
     }
   },
   audio: {
-    connectPort: (port: MessagePort) => {
-      ipcRenderer.postMessage(IPC_CHANNELS.AUDIO_CONNECT_PORT, null, [port]);
+    openChannel: (onMessage) => {
+      const channel = new MessageChannel();
+      ipcRenderer.postMessage(IPC_CHANNELS.AUDIO_CONNECT_PORT, null, [channel.port2]);
+
+      channel.port1.onmessage = (event) => {
+        const data = event.data;
+        if (
+          data instanceof ArrayBuffer ||
+          Object.prototype.toString.call(data) === '[object ArrayBuffer]'
+        ) {
+          onMessage(new Uint8Array(data as ArrayBuffer));
+        } else if (ArrayBuffer.isView(data)) {
+          onMessage(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        } else if (
+          data &&
+          typeof data === 'object' &&
+          (data as { type?: unknown }).type === 'clearPlaybackBuffer'
+        ) {
+          onMessage({ type: 'clearPlaybackBuffer' });
+        }
+      };
+      channel.port1.start();
+
+      return {
+        sendAudio: (pcm16: Uint8Array) => {
+          const copy = new Uint8Array(pcm16.byteLength);
+          copy.set(pcm16);
+          channel.port1.postMessage(copy);
+        },
+        close: () => {
+          channel.port1.close();
+        }
+      };
     }
   },
   diagnostics: {

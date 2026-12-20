@@ -16,11 +16,35 @@ export interface GeminiLiveAdapterOptions {
 }
 
 const GEMINI_LIVE_WS_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent';
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
 function normalizeGeminiModel(model: string): string {
   const trimmed = model.trim();
   return trimmed.startsWith('models/') ? trimmed : `models/${trimmed}`;
+}
+
+function sanitizeGeminiSchema(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => sanitizeGeminiSchema(item));
+  }
+  if (!node || typeof node !== 'object') {
+    return node;
+  }
+
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === 'additionalProperties' || key === '$schema') {
+      continue;
+    }
+    if (key === 'type' && Array.isArray(value)) {
+      sanitized.type = value.includes('string')
+        ? 'string'
+        : (value.find((item): item is string => typeof item === 'string') ?? 'string');
+      continue;
+    }
+    sanitized[key] = sanitizeGeminiSchema(value);
+  }
+  return sanitized;
 }
 
 function toGeminiFunctionDeclarations(
@@ -40,7 +64,7 @@ function toGeminiFunctionDeclarations(
       decl.description = tool.description;
     }
     if (tool.parameters && typeof tool.parameters === 'object') {
-      decl.parameters = tool.parameters;
+      decl.parameters = sanitizeGeminiSchema(tool.parameters);
     }
     declarations.push(decl);
   }
@@ -59,6 +83,8 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
   private responseActive = false;
   private accumulatedAssistantText = '';
   private pendingToolCallNames = new Map<string, string>();
+  private voiceInputMode: VoiceInputMode = 'push_to_talk';
+  private activityActive = false;
 
   constructor(options: GeminiLiveAdapterOptions = {}) {
     this.webSocketFactory = options.webSocketFactory ?? defaultWebSocketFactory;
@@ -85,6 +111,8 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
     this.responseActive = false;
     this.accumulatedAssistantText = '';
     this.pendingToolCallNames.clear();
+    this.voiceInputMode = options.voiceInputMode;
+    this.activityActive = false;
 
     const headers: Record<string, string> = {
       'x-goog-api-key': options.apiKey
@@ -121,6 +149,8 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
               systemInstruction: {
                 parts: [{ text: options.instructions ?? DEFAULT_REALTIME_INSTRUCTIONS }]
               },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
               ...(functionDeclarations.length > 0
                 ? {
                     tools: [{ functionDeclarations }]
@@ -167,6 +197,7 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
   }
 
   disconnect(): void {
+    this.activityActive = false;
     if (this.socket) {
       const current = this.socket;
       this.socket = null;
@@ -183,11 +214,25 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
     instructions?: string;
     voice?: string;
   }): void {
+    this.voiceInputMode = params.voiceInputMode;
+    this.activityActive = false;
     this.sendJson({
       realtimeInputConfig: {
         automaticActivityDetection: {
           disabled: params.voiceInputMode === 'push_to_talk'
         }
+      }
+    });
+  }
+
+  startUserTurn(): void {
+    if (this.voiceInputMode !== 'push_to_talk' || this.activityActive) {
+      return;
+    }
+    this.activityActive = true;
+    this.sendJson({
+      realtimeInput: {
+        activityStart: {}
       }
     });
   }
@@ -198,19 +243,38 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
       return;
     }
 
+    if (this.voiceInputMode === 'push_to_talk' && !this.activityActive) {
+      this.startUserTurn();
+    }
+
     this.sendJson({
       realtimeInput: {
-        mediaChunks: [
-          {
-            mimeType: 'audio/pcm;rate=16000',
-            data: downsampled.toString('base64')
-          }
-        ]
+        audio: {
+          mimeType: 'audio/pcm;rate=16000',
+          data: downsampled.toString('base64')
+        }
       }
     });
   }
 
   commitAudioAndRespond(): void {
+    if (this.voiceInputMode === 'push_to_talk') {
+      if (!this.activityActive) {
+        this.sendJson({
+          realtimeInput: {
+            activityStart: {}
+          }
+        });
+      }
+      this.activityActive = false;
+      this.sendJson({
+        realtimeInput: {
+          activityEnd: {}
+        }
+      });
+      return;
+    }
+
     this.sendJson({
       realtimeInput: {
         audioStreamEnd: true
@@ -310,6 +374,7 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
         }
         const typedPart = part as {
           text?: unknown;
+          thought?: unknown;
           inlineData?: { mimeType?: unknown; data?: unknown };
         };
 
@@ -328,7 +393,11 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
           this.emit({ type: 'audio_delta', pcm16 });
         }
 
-        if (typeof typedPart.text === 'string' && typedPart.text.length > 0) {
+        if (
+          typeof typedPart.text === 'string' &&
+          typedPart.text.length > 0 &&
+          typedPart.thought !== true
+        ) {
           if (!this.responseActive) {
             this.responseActive = true;
             this.emit({ type: 'response_started' });

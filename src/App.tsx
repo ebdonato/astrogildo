@@ -396,10 +396,13 @@ export const App: React.FC = () => {
 
         const engine = new AudioEngine();
         audioEngineRef.current = engine;
-        await engine.start((port) => window.astrogildo.audio.connectPort(port), {
-          onInputRms: (rms) => setInputRms(rms),
-          onOutputRms: (rms) => setOutputRms(rms)
-        });
+        await engine.start(
+          (onMessage) => window.astrogildo.audio.openChannel(onMessage),
+          {
+            onInputRms: (rms) => setInputRms(rms),
+            onOutputRms: (rms) => setOutputRms(rms)
+          }
+        );
         engine.setMuted(started.muted);
       }
     } catch (error) {

@@ -49,6 +49,7 @@ export interface RealtimeAdapter {
     tools?: Array<Record<string, unknown>>;
   }): void;
   appendAudio(pcm16: Buffer | Uint8Array): void;
+  startUserTurn?(): void;
   commitAudioAndRespond(): void;
   sendText(text: string): void;
   cancelResponse(): void;

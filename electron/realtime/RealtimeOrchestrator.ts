@@ -71,7 +71,7 @@ export interface RealtimeOrchestratorOptions {
 }
 
 const DEFAULT_OPENAI_REALTIME_MODEL = 'gpt-4o-realtime-preview';
-const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-2.0-flash-live-001';
+const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-2.5-flash-native-audio-latest';
 
 /**
  * Coordinates the active voice/text Session in the Electron Main process,
@@ -134,6 +134,7 @@ export class RealtimeOrchestrator {
           this.activeAdapter.cancelResponse();
           this.sendClearPlaybackBuffer();
         }
+        this.activeAdapter.startUserTurn?.();
         this.setAvatarState('listening');
       },
       onCommitTurn: () => {

@@ -78,7 +78,7 @@ describe('GeminiLiveAdapter', () => {
 
     expect(createdSocket).not.toBeNull();
     expect(createdSocket!.url).toBe(
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent'
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent'
     );
     expect(createdSocket!.headers).toEqual({
       'x-goog-api-key': 'AIza-test-key'
@@ -113,17 +113,22 @@ describe('GeminiLiveAdapter', () => {
 
     const setupMsg = JSON.parse(socket.sent[0]);
     expect(setupMsg.setup.model).toBe('models/gemini-2.0-flash-live-001');
+    expect(setupMsg.setup.inputAudioTranscription).toEqual({});
+    expect(setupMsg.setup.outputAudioTranscription).toEqual({});
     expect(setupMsg.setup.realtimeInputConfig.automaticActivityDetection.disabled).toBe(true);
 
     const input24k = new Int16Array([0, 150, 300, 1000, 1000, -1000]);
+    adapter.startUserTurn();
     adapter.appendAudio(Buffer.from(input24k.buffer));
     adapter.commitAudioAndRespond();
 
-    const mediaMsg = JSON.parse(socket.sent[1]);
-    expect(mediaMsg.realtimeInput.mediaChunks).toHaveLength(1);
-    expect(mediaMsg.realtimeInput.mediaChunks[0].mimeType).toBe('audio/pcm;rate=16000');
+    const startMsg = JSON.parse(socket.sent[1]);
+    expect(startMsg).toEqual({ realtimeInput: { activityStart: {} } });
 
-    const decodedBuf = Buffer.from(mediaMsg.realtimeInput.mediaChunks[0].data, 'base64');
+    const mediaMsg = JSON.parse(socket.sent[2]);
+    expect(mediaMsg.realtimeInput.audio.mimeType).toBe('audio/pcm;rate=16000');
+
+    const decodedBuf = Buffer.from(mediaMsg.realtimeInput.audio.data, 'base64');
     const decoded16k = new Int16Array(
       decodedBuf.buffer,
       decodedBuf.byteOffset,
@@ -131,8 +136,9 @@ describe('GeminiLiveAdapter', () => {
     );
     expect(Array.from(decoded16k)).toEqual([0, 225, 1000, 0]);
 
-    const commitMsg = JSON.parse(socket.sent[2]);
-    expect(commitMsg).toEqual({ realtimeInput: { audioStreamEnd: true } });
+    const commitMsg = JSON.parse(socket.sent[3]);
+    expect(commitMsg).toEqual({ realtimeInput: { activityEnd: {} } });
+    expect(commitMsg.realtimeInput.audioStreamEnd).toBeUndefined();
   });
 
   it('sends clientContent text and translates 24kHz audio, transcripts, and barge-in interrupted events', async () => {
@@ -303,5 +309,102 @@ describe('GeminiLiveAdapter', () => {
         ]
       }
     });
+  });
+
+  it('sanitizes array-valued types and unsupported JSON schema keywords in tool declarations', async () => {
+    let socket!: MockWebSocket;
+    const adapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    await adapter.connect({
+      apiKey: 'AIza-test-key',
+      model: 'gemini-2.5-flash-native-audio-latest',
+      voiceInputMode: 'push_to_talk',
+      tools: [
+        {
+          type: 'function',
+          name: 'edit_thumbnail',
+          description: 'Edita thumbnail por número.',
+          parameters: {
+            $schema: 'http://json-schema.org/draft-07/schema#',
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              number: { type: ['number', 'string'] },
+              prompt: { type: 'string' },
+              nested: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: { type: 'string' }
+                }
+              }
+            },
+            required: ['number', 'prompt']
+          }
+        }
+      ]
+    });
+
+    const setupMsg = JSON.parse(socket.sent[0]);
+    const decl = setupMsg.setup.tools[0].functionDeclarations[0];
+    expect(decl.parameters.$schema).toBeUndefined();
+    expect(decl.parameters.additionalProperties).toBeUndefined();
+    expect(decl.parameters.properties.number.type).toBe('string');
+    expect(decl.parameters.properties.nested.items.additionalProperties).toBeUndefined();
+  });
+
+  it('ignores internal thought parts while forwarding spoken outputTranscription', async () => {
+    let socket!: MockWebSocket;
+    const adapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const events: RealtimeAdapterEvent[] = [];
+    adapter.onEvent((e) => events.push(e));
+
+    await adapter.connect({
+      apiKey: 'AIza-test-key',
+      model: 'gemini-2.5-flash-native-audio-latest',
+      voiceInputMode: 'push_to_talk'
+    });
+
+    socket.simulateServerMessage({
+      serverContent: {
+        modelTurn: {
+          parts: [{ thought: true, text: '**Thinking internally**' }]
+        },
+        outputTranscription: { text: 'Olá! ' }
+      }
+    });
+    socket.simulateServerMessage({
+      serverContent: {
+        outputTranscription: { text: 'Como posso ajudar?' },
+        turnComplete: true
+      }
+    });
+
+    expect(events).not.toContainEqual({
+      type: 'assistant_transcript_delta',
+      text: '**Thinking internally**'
+    });
+    expect(events).toContainEqual({
+      type: 'assistant_transcript_delta',
+      text: 'Olá! '
+    });
+    expect(events).toContainEqual({
+      type: 'assistant_transcript_done',
+      text: 'Olá! Como posso ajudar?'
+    });
+    expect(events).toContainEqual({ type: 'response_done' });
   });
 });

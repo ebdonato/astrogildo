@@ -1,3 +1,12 @@
+export interface AudioChannelHandle {
+  sendAudio: (pcm16: Uint8Array) => void;
+  close: () => void;
+}
+
+export type OpenAudioChannelFn = (
+  onMessage: (data: Uint8Array | { type: 'clearPlaybackBuffer' }) => void
+) => AudioChannelHandle;
+
 export interface AudioEngineCallbacks {
   onInputRms?: (rms: number) => void;
   onOutputRms?: (rms: number) => void;
@@ -6,18 +15,18 @@ export interface AudioEngineCallbacks {
 
 /**
  * Manages Renderer-side 24kHz mono AudioWorklet capture & cancelable playback,
- * bridging PCM16 frames directly to the Main process via MessageChannelMain.
+ * bridging PCM16 frames directly to the Main process via a preload-owned MessageChannelMain.
  */
 export class AudioEngine {
   private context: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
   private captureNode: AudioWorkletNode | null = null;
   private playbackNode: AudioWorkletNode | null = null;
-  private mainPort: MessagePort | null = null;
+  private audioChannel: AudioChannelHandle | null = null;
   private muted = false;
 
   async start(
-    connectMainPort: (port: MessagePort) => void,
+    openAudioChannel: OpenAudioChannelFn,
     callbacks: AudioEngineCallbacks = {}
   ): Promise<void> {
     if (this.context) {
@@ -51,21 +60,17 @@ export class AudioEngine {
 
     playbackNode.connect(context.destination);
 
-    const channel = new MessageChannel();
-    const rendererPort = channel.port1;
-    const mainPort = channel.port2;
-
-    rendererPort.onmessage = (event) => {
-      const data = event.data;
-      if (data instanceof ArrayBuffer) {
-        playbackNode.port.postMessage({ type: 'audio', buffer: data }, [data]);
+    const audioChannel = openAudioChannel((data) => {
+      if (ArrayBuffer.isView(data)) {
+        const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const copy = new Uint8Array(view.byteLength);
+        copy.set(view);
+        playbackNode.port.postMessage({ type: 'audio', buffer: copy.buffer }, [copy.buffer]);
       } else if (data && typeof data === 'object' && data.type === 'clearPlaybackBuffer') {
         playbackNode.port.postMessage({ type: 'clearPlaybackBuffer' });
         callbacks.onOutputRms?.(0);
       }
-    };
-    rendererPort.start();
-    connectMainPort(mainPort);
+    });
 
     captureNode.port.onmessage = (event) => {
       const data = event.data as { type?: string; buffer?: ArrayBuffer; rms?: number };
@@ -74,7 +79,7 @@ export class AudioEngine {
           callbacks.onInputRms?.(this.muted ? 0 : data.rms);
         }
         if (!this.muted) {
-          rendererPort.postMessage(data.buffer, [data.buffer]);
+          audioChannel.sendAudio(new Uint8Array(data.buffer));
         }
       }
     };
@@ -94,7 +99,7 @@ export class AudioEngine {
     this.context = context;
     this.captureNode = captureNode;
     this.playbackNode = playbackNode;
-    this.mainPort = rendererPort;
+    this.audioChannel = audioChannel;
   }
 
   setMuted(muted: boolean): void {
@@ -108,9 +113,9 @@ export class AudioEngine {
   async stop(): Promise<void> {
     this.clearPlaybackBuffer();
 
-    if (this.mainPort) {
-      this.mainPort.close();
-      this.mainPort = null;
+    if (this.audioChannel) {
+      this.audioChannel.close();
+      this.audioChannel = null;
     }
 
     if (this.captureNode) {
