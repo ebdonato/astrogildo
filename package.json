@@ -1,0 +1,38 @@
+{
+  "name": "astrogildo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Assistente pessoal local para Windows com voz em tempo real, artefatos e automação assistida.",
+  "main": "dist-electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build && node scripts/build-electron.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@types/dompurify": "^3.0.5",
+    "@types/ws": "^8.18.2",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.2",
+    "mermaid": "^13.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "uiohook-napi": "^1.5.5",
+    "ws": "^8.23.4",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "esbuild": "^0.25.1",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  }
+}
