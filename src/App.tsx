@@ -489,6 +489,13 @@ export const App: React.FC = () => {
           >
             {sessionState.muted ? 'Desmutar' : 'Mutar'}
           </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void window.astrogildo?.window.hideToMascot()}
+          >
+            Modo Mascote
+          </button>
           <button type="button" className="btn" onClick={() => openSettings('diagnostics')}>
             Diagnóstico
           </button>

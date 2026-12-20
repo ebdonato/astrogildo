@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { ImageProviderService } from '../providers/ImageProvider';
+import type { WebSearchProvider } from '../providers/WebSearchProvider';
 import {
   ArtifactCreateInputSchema,
   ArtifactSchema,
@@ -62,6 +63,7 @@ export interface ToolRouterOptions {
   localStore?: LocalStore;
   imageProvider?: ImageProviderService;
   thumbnailBoardStore?: ThumbnailBoardStore;
+  webSearchProvider?: WebSearchProvider;
   onWorkingStateChange?: (working: boolean) => void;
 }
 
@@ -151,7 +153,10 @@ const EditImageToolArgsSchema = z
   })
   .strict();
 
-const ThumbnailTargetSchema = z.union([z.number().int().positive(), z.string().trim().min(1).max(64)]);
+const ThumbnailTargetSchema = z.union([
+  z.number().int().positive(),
+  z.string().trim().min(1).max(64)
+]);
 
 const CreateThumbnailToolArgsSchema = z
   .object({
@@ -175,6 +180,13 @@ const RevertThumbnailVersionToolArgsSchema = z
   })
   .strict();
 
+const WebSearchToolArgsSchema = z
+  .object({
+    query: z.string().trim().min(1).max(500),
+    maxResults: z.number().int().min(1).max(10).optional()
+  })
+  .strict();
+
 /**
  * Routes model tool calls in the Electron Main process, managing ArtifactStore,
  * NotesRecordsStore, ImageProviderService, and ThumbnailBoardStore persistence,
@@ -185,6 +197,7 @@ export class ToolRouter {
   private readonly notesRecordsStore: NotesRecordsStore;
   private readonly imageProvider?: ImageProviderService;
   private readonly thumbnailBoardStore?: ThumbnailBoardStore;
+  private readonly webSearchProvider?: WebSearchProvider;
   private readonly onWorkingStateChange?: (working: boolean) => void;
   private listeners = new Set<(event: ArtifactEvent) => void>();
 
@@ -193,6 +206,7 @@ export class ToolRouter {
     this.notesRecordsStore = options.notesRecordsStore;
     this.imageProvider = options.imageProvider;
     this.thumbnailBoardStore = options.thumbnailBoardStore;
+    this.webSearchProvider = options.webSearchProvider;
     this.onWorkingStateChange = options.onWorkingStateChange;
   }
 
@@ -315,7 +329,8 @@ export class ToolRouter {
       {
         type: 'function',
         name: 'generate_image',
-        description: 'Gera uma imagem com o provedor configurado (OpenAI ou Gemini) e cria um Artifact do tipo image.',
+        description:
+          'Gera uma imagem com o provedor configurado (OpenAI ou Gemini) e cria um Artifact do tipo image.',
         parameters: {
           type: 'object',
           properties: {
@@ -357,7 +372,8 @@ export class ToolRouter {
       {
         type: 'function',
         name: 'edit_thumbnail',
-        description: 'Edita uma thumbnail existente do ThumbnailBoard por número (ex.: 2 ou #2), criando uma nova ThumbnailVersion.',
+        description:
+          'Edita uma thumbnail existente do ThumbnailBoard por número (ex.: 2 ou #2), criando uma nova ThumbnailVersion.',
         parameters: {
           type: 'object',
           properties: {
@@ -379,6 +395,23 @@ export class ToolRouter {
             versionId: { type: 'string' }
           },
           required: ['number', 'versionId']
+        }
+      },
+      {
+        type: 'function',
+        name: 'web_search',
+        description:
+          'Realiza uma busca na web usando o provedor configurado (Exa ou Brave Search) e retorna resultados padronizados.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Consulta de busca na web.' },
+            maxResults: {
+              type: 'number',
+              description: 'Número máximo de resultados (1 a 10).'
+            }
+          },
+          required: ['query']
         }
       }
     ];
@@ -418,6 +451,8 @@ export class ToolRouter {
           return await this.handleEditThumbnail(call.arguments);
         case 'revert_thumbnail_version':
           return await this.handleRevertThumbnailVersion(call.arguments);
+        case 'web_search':
+          return await this.handleWebSearch(call.arguments);
         default:
           return { ok: false, error: `Unknown tool: ${call.name}` };
       }
@@ -634,5 +669,21 @@ export class ToolRouter {
     const board = await boardStore.getBoard();
     this.emitArtifactEvent({ type: 'thumbnail_board_updated', board });
     return { ok: true, data: card };
+  }
+
+  private async handleWebSearch(rawArgs: unknown): Promise<ToolExecutionResult> {
+    if (!this.webSearchProvider) {
+      return {
+        ok: false,
+        error: 'WebSearchProvider não está configurado. Verifique as Configurações.'
+      };
+    }
+    const parsed = WebSearchToolArgsSchema.parse(rawArgs);
+    const response = await this.webSearchProvider.search(parsed);
+    return {
+      ok: response.ok,
+      data: response,
+      ...(response.ok ? {} : { error: response.message })
+    };
   }
 }

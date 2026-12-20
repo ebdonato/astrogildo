@@ -379,4 +379,57 @@ describe('IPC Zod validation & handlers', () => {
     const copied = await ipcMain.invoke(IPC_CHANNELS.THUMBNAILS_COPY, { number: 1 });
     expect(copied).toEqual({ copied: true });
   });
+
+  it('validates window:* and app:quit IPC channels with Zod', async () => {
+    const showMain = vi.fn(async () => {});
+    const hideToMascot = vi.fn(async () => {});
+    const setMascotIgnoreMouse = vi.fn();
+    const moveMascotWindow = vi.fn(async (x: number, y: number) => ({
+      x,
+      y,
+      displayId: 1
+    }));
+    const quit = vi.fn();
+
+    registerIpcHandlers({
+      ipcMain,
+      localStore,
+      secretsManager,
+      diagnosticsService,
+      windowManager: {
+        showMainWindow: showMain,
+        hideToMascot,
+        setMascotIgnoreMouse,
+        moveMascotWindow,
+        quit
+      }
+    });
+
+    await expect(ipcMain.invoke(IPC_CHANNELS.WINDOW_SHOW_MAIN)).resolves.toEqual({ ok: true });
+    expect(showMain).toHaveBeenCalledTimes(1);
+
+    await expect(ipcMain.invoke(IPC_CHANNELS.WINDOW_HIDE_TO_MASCOT)).resolves.toEqual({ ok: true });
+    expect(hideToMascot).toHaveBeenCalledTimes(1);
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.WINDOW_MASCOT_SET_IGNORE_MOUSE, { ignore: false })
+    ).resolves.toEqual({ ok: true });
+    expect(setMascotIgnoreMouse).toHaveBeenCalledWith(false);
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.WINDOW_MASCOT_SET_IGNORE_MOUSE, { ignore: 'yes' })
+    ).rejects.toThrow();
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.WINDOW_MASCOT_MOVE, { x: 100, y: 200, persist: true })
+    ).resolves.toEqual({ x: 100, y: 200, displayId: 1 });
+    expect(moveMascotWindow).toHaveBeenCalledWith(100, 200, true);
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.WINDOW_MASCOT_MOVE, { x: 'bad', y: 200 })
+    ).rejects.toThrow();
+
+    await expect(ipcMain.invoke(IPC_CHANNELS.APP_QUIT)).resolves.toEqual({ ok: true });
+    expect(quit).toHaveBeenCalledTimes(1);
+  });
 });
