@@ -6,6 +6,8 @@ import {
   DeleteByIdArgsSchema,
   DiagnosticsClientContextSchema,
   IPC_CHANNELS,
+  MascotMoveArgsSchema,
+  MascotSetIgnoreMouseArgsSchema,
   PersonalitiesDeleteArgsSchema,
   PersonalitiesSaveArgsSchema,
   NoteUpsertInputSchema,
@@ -23,6 +25,7 @@ import {
   type DataRecordUpsertInput,
   type DiagnosticsClientContext,
   type EnvironmentDiagnosticReport,
+  type MascotBadgePayload,
   type Note,
   type NoteUpsertInput,
   type OpenMicSettingsResult,
@@ -84,6 +87,20 @@ export interface AstrogildoApi {
     list: () => Promise<DataRecord[]>;
     upsert: (input: DataRecordUpsertInput) => Promise<DataRecord>;
     delete: (id: string) => Promise<{ deleted: boolean; id: string }>;
+  };
+  window: {
+    showMain: () => Promise<{ ok: true }>;
+    hideToMascot: () => Promise<{ ok: true }>;
+    mascotSetIgnoreMouse: (ignore: boolean) => Promise<{ ok: true }>;
+    mascotMove: (params: {
+      x: number;
+      y: number;
+      persist?: boolean;
+    }) => Promise<{ x: number; y: number; displayId: number }>;
+    onMascotBadge: (listener: (payload: MascotBadgePayload) => void) => () => void;
+  };
+  app: {
+    quit: () => Promise<{ ok: true }>;
   };
 }
 
@@ -196,6 +213,28 @@ const api: AstrogildoApi = {
       const [payload] = DeleteByIdArgsSchema.parse([{ id }]);
       return ipcRenderer.invoke(IPC_CHANNELS.RECORDS_DELETE, payload);
     }
+  },
+  window: {
+    showMain: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SHOW_MAIN),
+    hideToMascot: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_HIDE_TO_MASCOT),
+    mascotSetIgnoreMouse: (ignore: boolean) => {
+      const [payload] = MascotSetIgnoreMouseArgsSchema.parse([{ ignore }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MASCOT_SET_IGNORE_MOUSE, payload);
+    },
+    mascotMove: (params) => {
+      const [payload] = MascotMoveArgsSchema.parse([params]);
+      return ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MASCOT_MOVE, payload);
+    },
+    onMascotBadge: (listener) => {
+      const handler = (_event: unknown, payload: MascotBadgePayload) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.WINDOW_MASCOT_BADGE, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_MASCOT_BADGE, handler);
+      };
+    }
+  },
+  app: {
+    quit: () => ipcRenderer.invoke(IPC_CHANNELS.APP_QUIT)
   }
 };
 
