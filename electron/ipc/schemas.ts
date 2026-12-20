@@ -11,8 +11,16 @@ import {
 } from '../diagnostics/DiagnosticsService';
 import {
   ComputerUseStateSchema,
-  type ComputerUseState
+  ElevatedWindowBlockInfoSchema,
+  type ComputerUseState,
+  type ElevatedWindowBlockInfo
 } from '../windows/ComputerUseBridge';
+import {
+  ConfirmationDecisionSchema,
+  ConfirmationRequestSchema,
+  type ConfirmationDecision,
+  type ConfirmationRequest
+} from '../windows/riskClassifier';
 import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
@@ -104,7 +112,11 @@ export const IPC_CHANNELS = {
   COMPUTER_USE_GET_STATE: 'computerUse:getState',
   COMPUTER_USE_SET_ENABLED: 'computerUse:setEnabled',
   COMPUTER_USE_TEST_WORKER: 'computerUse:testWorker',
-  COMPUTER_USE_STATE: 'computerUse:state'
+  COMPUTER_USE_RESPOND_CONFIRMATION: 'computerUse:respondConfirmation',
+  COMPUTER_USE_KILL: 'computerUse:kill',
+  COMPUTER_USE_STATE: 'computerUse:state',
+  COMPUTER_USE_CONFIRMATION: 'computerUse:confirmation',
+  COMPUTER_USE_ELEVATED_BLOCK: 'computerUse:elevatedBlock'
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
@@ -210,6 +222,21 @@ export const ComputerUseSetEnabledArgsSchema = z.tuple([
     .strict()
 ]);
 
+export const ComputerUseRespondConfirmationArgsSchema = z.tuple([
+  z
+    .object({
+      requestId: z.string().trim().min(1).max(128),
+      decision: ConfirmationDecisionSchema
+    })
+    .strict()
+]);
+
+export const ComputerUseRespondConfirmationResultSchema = z
+  .object({
+    handled: z.boolean()
+  })
+  .strict();
+
 export const ThumbnailsNumberArgsSchema = z.tuple([
   z
     .object({
@@ -277,6 +304,9 @@ export {
   OpenMicSettingsResultSchema,
   ComputerUseWorkerDiagnosticSchema,
   ComputerUseStateSchema,
+  ConfirmationRequestSchema,
+  ConfirmationDecisionSchema,
+  ElevatedWindowBlockInfoSchema,
   PersonalitySchema,
   SavePersonalityInputSchema,
   DeletePersonalityResultSchema,
@@ -299,6 +329,9 @@ export type {
   OpenMicSettingsResult,
   ComputerUseWorkerDiagnostic,
   ComputerUseState,
+  ConfirmationRequest,
+  ConfirmationDecision,
+  ElevatedWindowBlockInfo,
   Personality,
   SavePersonalityInput,
   DeletePersonalityResult,

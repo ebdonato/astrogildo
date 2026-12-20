@@ -4,6 +4,7 @@ import {
   ArtifactImageActionArgsSchema,
   ArtifactsListArgsSchema,
   ArtifactsMenuSelectArgsSchema,
+  ComputerUseRespondConfirmationArgsSchema,
   ComputerUseSetEnabledArgsSchema,
   DeleteByIdArgsSchema,
   DiagnosticsClientContextSchema,
@@ -26,6 +27,9 @@ import {
   type AvatarState,
   type ComputerUseState,
   type ComputerUseWorkerDiagnostic,
+  type ConfirmationDecision,
+  type ConfirmationRequest,
+  type ElevatedWindowBlockInfo,
   type DeletePersonalityResult,
   type DataRecord,
   type DataRecordUpsertInput,
@@ -124,7 +128,14 @@ export interface AstrogildoApi {
     getState: () => Promise<ComputerUseState>;
     setEnabled: (enabled: boolean) => Promise<ComputerUseState>;
     testWorker: () => Promise<ComputerUseWorkerDiagnostic>;
+    respondConfirmation: (
+      requestId: string,
+      decision: ConfirmationDecision
+    ) => Promise<{ handled: boolean }>;
+    kill: () => Promise<ComputerUseState>;
     onStateChange: (listener: (state: ComputerUseState) => void) => () => void;
+    onConfirmation: (listener: (request: ConfirmationRequest | null) => void) => () => void;
+    onElevatedBlock: (listener: (info: ElevatedWindowBlockInfo) => void) => () => void;
   };
 }
 
@@ -290,11 +301,30 @@ const api: AstrogildoApi = {
       return ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_SET_ENABLED, payload);
     },
     testWorker: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_TEST_WORKER),
+    respondConfirmation: (requestId: string, decision: ConfirmationDecision) => {
+      const [payload] = ComputerUseRespondConfirmationArgsSchema.parse([{ requestId, decision }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_RESPOND_CONFIRMATION, payload);
+    },
+    kill: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_KILL),
     onStateChange: (listener) => {
       const handler = (_event: unknown, state: ComputerUseState) => listener(state);
       ipcRenderer.on(IPC_CHANNELS.COMPUTER_USE_STATE, handler);
       return () => {
         ipcRenderer.removeListener(IPC_CHANNELS.COMPUTER_USE_STATE, handler);
+      };
+    },
+    onConfirmation: (listener) => {
+      const handler = (_event: unknown, request: ConfirmationRequest | null) => listener(request);
+      ipcRenderer.on(IPC_CHANNELS.COMPUTER_USE_CONFIRMATION, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.COMPUTER_USE_CONFIRMATION, handler);
+      };
+    },
+    onElevatedBlock: (listener) => {
+      const handler = (_event: unknown, info: ElevatedWindowBlockInfo) => listener(info);
+      ipcRenderer.on(IPC_CHANNELS.COMPUTER_USE_ELEVATED_BLOCK, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.COMPUTER_USE_ELEVATED_BLOCK, handler);
       };
     }
   }
