@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { LocalStore } from '../electron/store/LocalStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
+import { SessionStore } from '../electron/store/SessionStore';
+import { RealtimeOrchestrator } from '../electron/realtime/RealtimeOrchestrator';
+import { OpenAIRealtimeAdapter } from '../electron/realtime/OpenAIRealtimeAdapter';
 import {
   IPC_CHANNELS,
   IpcMainLike,
@@ -37,6 +40,8 @@ describe('IPC Zod validation & handlers', () => {
   let tempDir: string;
   let localStore: LocalStore;
   let secretsManager: SecretsManager;
+  let sessionStore: SessionStore;
+  let orchestrator: RealtimeOrchestrator;
   let ipcMain: FakeIpcMain;
 
   beforeEach(async () => {
@@ -44,8 +49,15 @@ describe('IPC Zod validation & handlers', () => {
     localStore = new LocalStore(tempDir);
     secretsManager = new SecretsManager(path.join(tempDir, '.env.local'));
     await secretsManager.reload();
+    sessionStore = new SessionStore(localStore);
+    orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapter: new OpenAIRealtimeAdapter()
+    });
     ipcMain = new FakeIpcMain();
-    registerIpcHandlers({ ipcMain, localStore, secretsManager });
+    registerIpcHandlers({ ipcMain, localStore, secretsManager, orchestrator });
   });
 
   afterEach(async () => {
@@ -129,5 +141,36 @@ describe('IPC Zod validation & handlers', () => {
     await expect(
       ipcMain.invoke(IPC_CHANNELS.SECRETS_RELOAD, { force: 'invalid-arg' })
     ).rejects.toThrow();
+  });
+
+  it('registers session and voice channels and rejects invalid Zod payloads', async () => {
+    expect(ipcMain.registeredChannels()).toEqual(
+      expect.arrayContaining([
+        IPC_CHANNELS.SESSION_START,
+        IPC_CHANNELS.SESSION_STOP,
+        IPC_CHANNELS.SESSION_SEND_TEXT,
+        IPC_CHANNELS.SESSION_GET_STATE,
+        IPC_CHANNELS.VOICE_SET_MODE,
+        IPC_CHANNELS.VOICE_SET_MUTED
+      ])
+    );
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.SESSION_SEND_TEXT, { text: '' })
+    ).rejects.toThrow();
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.VOICE_SET_MODE, { mode: 'invalid_mode' })
+    ).rejects.toThrow();
+
+    await expect(
+      ipcMain.invoke(IPC_CHANNELS.VOICE_SET_MUTED, { muted: 'yes' })
+    ).rejects.toThrow();
+
+    const mutedState = await ipcMain.invoke(IPC_CHANNELS.VOICE_SET_MUTED, { muted: true });
+    expect(mutedState).toMatchObject({ muted: true });
+
+    const modeState = await ipcMain.invoke(IPC_CHANNELS.VOICE_SET_MODE, { mode: 'toggle' });
+    expect(modeState).toMatchObject({ voiceInputMode: 'toggle' });
   });
 });

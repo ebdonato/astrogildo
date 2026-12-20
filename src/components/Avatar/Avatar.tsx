@@ -10,6 +10,8 @@ export type AvatarState =
 
 export interface AvatarProps {
   state?: AvatarState;
+  rms?: number;
+  errorMessage?: string | null;
   size?: number;
 }
 
@@ -31,8 +33,17 @@ const STATE_LABEL: Record<AvatarState, string> = {
   error: 'Erro'
 };
 
-export const Avatar: React.FC<AvatarProps> = ({ state = 'idle', size = 168 }) => {
+export const Avatar: React.FC<AvatarProps> = ({
+  state = 'idle',
+  rms = 0,
+  errorMessage = null,
+  size = 168
+}) => {
   const color = STATE_COLOR[state];
+  const clampedRms = Math.max(0, Math.min(1, rms));
+  const reactiveScale =
+    state === 'listening' || state === 'speaking' ? 1 + clampedRms * 0.14 : 1;
+  const mouthDepth = state === 'speaking' ? 10 + clampedRms * 16 : 10;
 
   return (
     <div
@@ -43,6 +54,7 @@ export const Avatar: React.FC<AvatarProps> = ({ state = 'idle', size = 168 }) =>
         gap: 12
       }}
       data-avatar-state={state}
+      title={state === 'error' && errorMessage ? errorMessage : undefined}
     >
       <svg
         width={size}
@@ -53,33 +65,61 @@ export const Avatar: React.FC<AvatarProps> = ({ state = 'idle', size = 168 }) =>
       >
         <defs>
           <radialGradient id="astro-glow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+            <stop offset="0%" stopColor={color} stopOpacity={0.24 + clampedRms * 0.3} />
             <stop offset="100%" stopColor={color} stopOpacity="0" />
           </radialGradient>
         </defs>
 
-        <circle cx="80" cy="80" r="74" fill="url(#astro-glow)" />
-
         <circle
           cx="80"
           cy="80"
-          r="56"
-          fill="#111622"
-          stroke={color}
-          strokeWidth="2.5"
-          className={state === 'idle' ? 'avatar-idle-ring' : undefined}
+          r={64 + clampedRms * 12}
+          fill="url(#astro-glow)"
+          style={{ transition: 'r 80ms ease-out' }}
         />
 
-        <circle cx="62" cy="74" r="6" fill={color} />
-        <circle cx="98" cy="74" r="6" fill={color} />
+        {(state === 'thinking' || state === 'working') && (
+          <circle
+            cx="80"
+            cy="80"
+            r="64"
+            fill="none"
+            stroke={color}
+            strokeWidth="2"
+            strokeDasharray="28 18"
+            strokeLinecap="round"
+            className="avatar-orbital-ring"
+          />
+        )}
 
-        <path
-          d="M 64 98 Q 80 108 96 98"
-          fill="none"
-          stroke={color}
-          strokeWidth="3"
-          strokeLinecap="round"
-        />
+        <g
+          style={{
+            transform: `scale(${reactiveScale})`,
+            transformOrigin: '80px 80px',
+            transition: 'transform 75ms ease-out'
+          }}
+        >
+          <circle
+            cx="80"
+            cy="80"
+            r="56"
+            fill="#111622"
+            stroke={color}
+            strokeWidth={state === 'error' ? '3' : '2.5'}
+            className={state === 'idle' ? 'avatar-idle-ring' : undefined}
+          />
+
+          <circle cx="62" cy="74" r="6" fill={color} />
+          <circle cx="98" cy="74" r="6" fill={color} />
+
+          <path
+            d={`M 64 98 Q 80 ${98 + mouthDepth} 96 98`}
+            fill="none"
+            stroke={color}
+            strokeWidth="3"
+            strokeLinecap="round"
+          />
+        </g>
       </svg>
 
       <span className="badge">
