@@ -13,7 +13,7 @@ await Promise.all([
     format: 'cjs',
     target: 'node22',
     outfile: path.join(rootDir, 'dist-electron', 'main.cjs'),
-    external: ['electron'],
+    external: ['electron', 'uiohook-napi'],
     sourcemap: true
   }),
   esbuild.build({
@@ -23,7 +23,7 @@ await Promise.all([
     format: 'cjs',
     target: 'node22',
     outfile: path.join(rootDir, 'dist-electron', 'preload.cjs'),
-    external: ['electron'],
+    external: ['electron', 'uiohook-napi'],
     sourcemap: true
   })
 ]);

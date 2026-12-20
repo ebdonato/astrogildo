@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { PushToTalkStateMachine } from '../hotkeys/PushToTalkStateMachine';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
 import {
@@ -83,12 +84,29 @@ export class RealtimeOrchestrator {
 
   private assistantSpeaking = false;
   private persistQueue: Promise<void> = Promise.resolve();
+  private readonly pttStateMachine: PushToTalkStateMachine;
 
   constructor(options: RealtimeOrchestratorOptions) {
     this.localStore = options.localStore;
     this.sessionStore = options.sessionStore;
     this.secretsManager = options.secretsManager;
     this.adapter = options.adapter ?? new OpenAIRealtimeAdapter();
+    this.pttStateMachine = new PushToTalkStateMachine({
+      onTransmitStart: () => {
+        if (!this.state.active || this.state.muted || this.state.voiceInputMode !== 'push_to_talk') {
+          return;
+        }
+        if (this.assistantSpeaking) {
+          this.assistantSpeaking = false;
+          this.adapter.cancelResponse();
+          this.sendClearPlaybackBuffer();
+        }
+        this.setAvatarState('listening');
+      },
+      onCommitTurn: () => {
+        this.commitPushToTalk();
+      }
+    });
 
     this.adapter.onEvent((event) => {
       this.handleAdapterEvent(event);
@@ -128,7 +146,31 @@ export class RealtimeOrchestrator {
     if (!this.state.active || this.state.muted) {
       return;
     }
+    if (this.state.voiceInputMode === 'push_to_talk' && !this.pttStateMachine.isTransmitting()) {
+      return;
+    }
     this.adapter.appendAudio(pcm16);
+  }
+
+  handlePushToTalkDown(): void {
+    if (!this.state.active || this.state.muted || this.state.voiceInputMode !== 'push_to_talk') {
+      return;
+    }
+    this.pttStateMachine.press();
+  }
+
+  handlePushToTalkUp(): void {
+    if (this.state.voiceInputMode !== 'push_to_talk') {
+      return;
+    }
+    this.pttStateMachine.release();
+  }
+
+  toggleMute(): SessionRuntimeState {
+    if (!this.state.active) {
+      return this.getState();
+    }
+    return this.setMuted(!this.state.muted);
   }
 
   async startSession(): Promise<SessionRuntimeState> {
@@ -184,7 +226,7 @@ export class RealtimeOrchestrator {
         voiceInputMode: settings.voiceInputMode
       });
       await this.persistCurrentSession(settings.sessionRetentionCount);
-      this.setAvatarState(this.state.muted ? 'idle' : 'listening');
+      this.setAvatarState(this.resolveReadyAvatarState());
       return this.getState();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -199,6 +241,7 @@ export class RealtimeOrchestrator {
   }
 
   async stopSession(): Promise<SessionRuntimeState> {
+    this.pttStateMachine.reset();
     this.adapter.disconnect();
     this.assistantSpeaking = false;
     this.sendClearPlaybackBuffer();
@@ -258,6 +301,9 @@ export class RealtimeOrchestrator {
   }
 
   setMuted(muted: boolean): SessionRuntimeState {
+    if (muted) {
+      this.pttStateMachine.reset();
+    }
     this.state = {
       ...this.state,
       muted
@@ -266,7 +312,7 @@ export class RealtimeOrchestrator {
       if (muted) {
         this.setAvatarState(this.assistantSpeaking ? 'speaking' : 'idle');
       } else if (!this.assistantSpeaking) {
-        this.setAvatarState('listening');
+        this.setAvatarState(this.resolveReadyAvatarState());
       }
     }
     this.emitState();
@@ -274,6 +320,7 @@ export class RealtimeOrchestrator {
   }
 
   async setVoiceInputMode(mode: VoiceInputMode): Promise<SessionRuntimeState> {
+    this.pttStateMachine.reset();
     const updated = await this.localStore.updateSettings({ voiceInputMode: mode });
     this.state = {
       ...this.state,
@@ -281,6 +328,9 @@ export class RealtimeOrchestrator {
     };
     if (this.state.active && this.adapter.isConnected()) {
       this.adapter.sendSessionUpdate({ voiceInputMode: updated.voiceInputMode });
+    }
+    if (this.state.active && !this.assistantSpeaking) {
+      this.setAvatarState(this.resolveReadyAvatarState());
     }
     this.emitState();
     return this.getState();
@@ -320,7 +370,7 @@ export class RealtimeOrchestrator {
     switch (event.type) {
       case 'ready':
         if (this.state.active && !this.assistantSpeaking) {
-          this.setAvatarState(this.state.muted ? 'idle' : 'listening');
+          this.setAvatarState(this.resolveReadyAvatarState());
         }
         break;
       case 'speech_started':
@@ -393,7 +443,7 @@ export class RealtimeOrchestrator {
       case 'response_done':
         this.assistantSpeaking = false;
         if (this.state.active) {
-          this.setAvatarState(this.state.muted ? 'idle' : 'listening');
+          this.setAvatarState(this.resolveReadyAvatarState());
         }
         break;
       case 'error':
@@ -472,6 +522,16 @@ export class RealtimeOrchestrator {
       }
     );
     return this.persistQueue;
+  }
+
+  private resolveReadyAvatarState(): AvatarState {
+    if (this.state.muted) {
+      return 'idle';
+    }
+    if (this.state.voiceInputMode === 'push_to_talk') {
+      return this.pttStateMachine.isTransmitting() ? 'listening' : 'idle';
+    }
+    return 'listening';
   }
 
   private setAvatarState(avatarState: AvatarState): void {
