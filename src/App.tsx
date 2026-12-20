@@ -359,7 +359,11 @@ export const App: React.FC = () => {
           <div className="status-card">
             <div className="status-row">
               <span>Provedor de Voz</span>
-              <strong>{settings?.providers.voice ?? 'openai'}</strong>
+              <strong>
+                {sessionState.active && sessionState.session
+                  ? sessionState.session.provider
+                  : (settings?.providers.voice ?? 'openai')}
+              </strong>
             </div>
             <div className="status-row">
               <span>Modo de Voz</span>

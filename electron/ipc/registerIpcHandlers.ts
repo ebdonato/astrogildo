@@ -77,6 +77,17 @@ export function registerIpcHandlers({
     AppSettingsSchema,
     async ([patch]) => {
       const updated = await localStore.updateSettings(patch);
+      if (orchestrator) {
+        const current = orchestrator.getState();
+        if (
+          current.active &&
+          current.session &&
+          patch.providers?.voice &&
+          current.session.provider !== updated.providers.voice
+        ) {
+          await orchestrator.switchVoiceProvider(updated.providers.voice);
+        }
+      }
       await onSettingsUpdated?.(updated);
       return updated;
     }

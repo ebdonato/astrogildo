@@ -10,6 +10,7 @@ import {
   OpenAIRealtimeAdapter,
   type WebSocketLike
 } from '../electron/realtime/OpenAIRealtimeAdapter';
+import { GeminiLiveAdapter } from '../electron/realtime/GeminiLiveAdapter';
 import {
   RealtimeOrchestrator,
   type AvatarState,
@@ -372,6 +373,118 @@ describe('RealtimeOrchestrator', () => {
     const unmutedState = orchestrator.toggleMute();
     expect(unmutedState.muted).toBe(false);
     expect(unmutedState.avatarState).toBe('listening');
+
+    await orchestrator.stopSession();
+  });
+
+  it('starts session with Gemini Live when voice provider is gemini', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'GEMINI_API_KEY=AIza-test\nGEMINI_LIVE_MODEL=gemini-2.0-flash-live-001\n'
+    );
+    await localStore.updateSettings({ providers: { voice: 'gemini' } });
+
+    let geminiSocket!: MockWebSocket;
+    const geminiAdapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        geminiSocket = new MockWebSocket(url, headers);
+        queueMicrotask(() => geminiSocket.simulateOpen());
+        return geminiSocket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapters: { gemini: geminiAdapter }
+    });
+
+    const state = await orchestrator.startSession();
+    expect(state.active).toBe(true);
+    expect(state.session?.provider).toBe('gemini');
+    expect(state.session?.model).toBe('gemini-2.0-flash-live-001');
+    expect(geminiSocket.headers['x-goog-api-key']).toBe('AIza-test');
+
+    await orchestrator.stopSession();
+  });
+
+  it('switches voice provider openai -> gemini -> openai at runtime preserving Session history, clearing playback, and injecting context summary', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-test\nGEMINI_API_KEY=AIza-test\n'
+    );
+
+    let openaiSocket!: MockWebSocket;
+    let geminiSocket!: MockWebSocket;
+
+    const openaiAdapter = new OpenAIRealtimeAdapter({
+      webSocketFactory: (url, headers) => {
+        openaiSocket = new MockWebSocket(url, headers);
+        queueMicrotask(() => openaiSocket.simulateOpen());
+        return openaiSocket;
+      }
+    });
+
+    const geminiAdapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        geminiSocket = new MockWebSocket(url, headers);
+        queueMicrotask(() => geminiSocket.simulateOpen());
+        return geminiSocket;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapters: {
+        openai: openaiAdapter,
+        gemini: geminiAdapter
+      }
+    });
+
+    const port = new MockMessagePort();
+    orchestrator.attachAudioPort(port);
+
+    const started = await orchestrator.startSession();
+    const originalSessionId = started.session!.id;
+
+    await orchestrator.sendText('Crie um resumo sobre TypeScript');
+    openaiSocket.simulateServerMessage({
+      type: 'response.audio_transcript.done',
+      transcript: 'TypeScript adiciona tipagem estática ao JavaScript.'
+    });
+    openaiSocket.simulateServerMessage({ type: 'response.done' });
+
+    // Switch to Gemini during active session
+    const switchedToGemini = await orchestrator.switchVoiceProvider('gemini');
+
+    expect(openaiSocket.readyState).toBe(3); // previous socket closed
+    expect(port.posted).toContainEqual({ type: 'clearPlaybackBuffer' });
+    expect(switchedToGemini.active).toBe(true);
+    expect(switchedToGemini.session?.id).toBe(originalSessionId);
+    expect(switchedToGemini.session?.provider).toBe('gemini');
+    expect(switchedToGemini.session?.messages).toHaveLength(2);
+
+    const geminiSetup = JSON.parse(geminiSocket.sent[0]);
+    const setupInstructions = geminiSetup.setup.systemInstruction.parts[0].text as string;
+    expect(setupInstructions).toContain('Crie um resumo sobre TypeScript');
+    expect(setupInstructions).toContain('TypeScript adiciona tipagem estática ao JavaScript.');
+
+    // Continue session on Gemini
+    await orchestrator.sendText('E sobre Zod?');
+    const geminiTextMsg = JSON.parse(geminiSocket.sent[1]);
+    expect(geminiTextMsg.clientContent.turns[0].parts[0].text).toBe('E sobre Zod?');
+
+    // Switch back to OpenAI
+    const switchedToOpenAI = await orchestrator.switchVoiceProvider('openai');
+    expect(geminiSocket.readyState).toBe(3);
+    expect(switchedToOpenAI.active).toBe(true);
+    expect(switchedToOpenAI.session?.id).toBe(originalSessionId);
+    expect(switchedToOpenAI.session?.provider).toBe('openai');
+    expect(switchedToOpenAI.session?.messages).toHaveLength(3);
+
+    const openaiReconnectUpdate = JSON.parse(openaiSocket.sent[0]);
+    expect(openaiReconnectUpdate.session.instructions).toContain('E sobre Zod?');
 
     await orchestrator.stopSession();
   });
