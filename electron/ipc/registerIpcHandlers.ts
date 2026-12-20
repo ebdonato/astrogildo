@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DiagnosticsService } from '../diagnostics/DiagnosticsService';
 import { LocalStore } from '../store/LocalStore';
 import { SecretsManager } from '../store/SecretsManager';
+import type { AppSettings } from '../store/settingsSchema';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import {
   AppSettingsSchema,
@@ -33,6 +34,7 @@ export interface RegisterIpcDependencies {
   secretsManager: SecretsManager;
   diagnosticsService: DiagnosticsService;
   orchestrator?: RealtimeOrchestrator;
+  onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
 }
 
 function registerValidatedChannel<TArgs extends z.ZodTypeAny, TRes extends z.ZodTypeAny>(
@@ -57,7 +59,8 @@ export function registerIpcHandlers({
   localStore,
   secretsManager,
   diagnosticsService,
-  orchestrator
+  orchestrator,
+  onSettingsUpdated
 }: RegisterIpcDependencies): void {
   registerValidatedChannel(
     ipcMain,
@@ -72,7 +75,11 @@ export function registerIpcHandlers({
     IPC_CHANNELS.SETTINGS_UPDATE,
     SettingsUpdateArgsSchema,
     AppSettingsSchema,
-    ([patch]) => localStore.updateSettings(patch)
+    async ([patch]) => {
+      const updated = await localStore.updateSettings(patch);
+      await onSettingsUpdated?.(updated);
+      return updated;
+    }
   );
 
   registerValidatedChannel(
