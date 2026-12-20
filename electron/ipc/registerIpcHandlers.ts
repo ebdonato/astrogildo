@@ -5,11 +5,13 @@ import { ArtifactStore } from '../store/ArtifactStore';
 import { LocalStore } from '../store/LocalStore';
 import { NotesRecordsStore } from '../store/NotesRecordsStore';
 import { SecretsManager } from '../store/SecretsManager';
+import { ThumbnailBoardStore } from '../store/ThumbnailBoardStore';
 import type { AppSettings } from '../store/settingsSchema';
 import { RealtimeOrchestrator } from '../realtime/RealtimeOrchestrator';
 import { ComputerUseBridge } from '../windows/ComputerUseBridge';
 import {
   AppSettingsSchema,
+  ArtifactImageActionArgsSchema,
   ComputerUseSetEnabledArgsSchema,
   ComputerUseStateSchema,
   ComputerUseWorkerDiagnosticSchema,
@@ -17,6 +19,7 @@ import {
   ArtifactsListArgsSchema,
   ArtifactsListResponseSchema,
   ArtifactsMenuSelectArgsSchema,
+  CopyImageResponseSchema,
   DataRecordSchema,
   DeleteByIdArgsSchema,
   DeleteResultSchema,
@@ -42,6 +45,10 @@ import {
   SessionRuntimeStateSchema,
   SessionSendTextArgsSchema,
   SettingsUpdateArgsSchema,
+  ThumbnailBoardSchema,
+  ThumbnailsExportResponseSchema,
+  ThumbnailsNumberArgsSchema,
+  ThumbnailsRevertArgsSchema,
   VoiceSetModeArgsSchema,
   VoiceSetMutedArgsSchema
 } from './schemas';
@@ -76,6 +83,9 @@ export interface RegisterIpcDependencies {
   orchestrator?: RealtimeOrchestrator;
   artifactStore?: ArtifactStore;
   notesRecordsStore?: NotesRecordsStore;
+  thumbnailBoardStore?: ThumbnailBoardStore;
+  copyPngToClipboard?: (buffer: Buffer) => Promise<void> | void;
+  exportPngWithDialog?: (buffer: Buffer, defaultFileName: string) => Promise<string | null>;
   windowManager?: WindowManagerLike;
   computerUseBridge?: ComputerUseBridge;
   onSettingsUpdated?: (settings: AppSettings) => Promise<void> | void;
@@ -107,6 +117,9 @@ export function registerIpcHandlers({
   orchestrator,
   artifactStore,
   notesRecordsStore,
+  thumbnailBoardStore,
+  copyPngToClipboard,
+  exportPngWithDialog,
   windowManager,
   computerUseBridge,
   onSettingsUpdated
@@ -287,6 +300,98 @@ export function registerIpcHandlers({
       ArtifactsListArgsSchema,
       ArtifactsListResponseSchema,
       ([{ sessionId }]) => artifactStore.listSessionArtifacts(sessionId)
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.ARTIFACTS_COPY_IMAGE,
+      ArtifactImageActionArgsSchema,
+      CopyImageResponseSchema,
+      async ([{ sessionId, artifactId }]) => {
+        if (!copyPngToClipboard) {
+          throw new Error('Clipboard image handler unavailable.');
+        }
+        const artifact = await artifactStore.getArtifact(sessionId, artifactId);
+        if (!artifact || artifact.type !== 'image') {
+          throw new Error(`Image artifact not found: ${artifactId}`);
+        }
+        const buffer = await artifactStore.readAssetBuffer(artifact.assetPath);
+        await copyPngToClipboard(buffer);
+        return { copied: true };
+      }
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.ARTIFACTS_EXPORT_IMAGE,
+      ArtifactImageActionArgsSchema,
+      ThumbnailsExportResponseSchema,
+      async ([{ sessionId, artifactId }]) => {
+        if (!exportPngWithDialog) {
+          throw new Error('Export PNG dialog handler unavailable.');
+        }
+        const artifact = await artifactStore.getArtifact(sessionId, artifactId);
+        if (!artifact || artifact.type !== 'image') {
+          throw new Error(`Image artifact not found: ${artifactId}`);
+        }
+        const buffer = await artifactStore.readAssetBuffer(artifact.assetPath);
+        const savedPath = await exportPngWithDialog(buffer, `${artifact.id}.png`);
+        return savedPath ? { exported: true, filePath: savedPath } : { exported: false };
+      }
+    );
+  }
+
+  if (thumbnailBoardStore) {
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.THUMBNAILS_GET_BOARD,
+      NoArgsSchema,
+      ThumbnailBoardSchema,
+      () => thumbnailBoardStore.getBoard()
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.THUMBNAILS_REVERT,
+      ThumbnailsRevertArgsSchema,
+      ThumbnailBoardSchema,
+      async ([{ number, versionId }]) => {
+        await thumbnailBoardStore.revertVersion(number, versionId);
+        return thumbnailBoardStore.getBoard();
+      }
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.THUMBNAILS_EXPORT,
+      ThumbnailsNumberArgsSchema,
+      ThumbnailsExportResponseSchema,
+      async ([{ number }]) => {
+        if (!exportPngWithDialog) {
+          throw new Error('Export PNG dialog handler unavailable.');
+        }
+        const { card, version, buffer } = await thumbnailBoardStore.getCurrentImageBuffer(number);
+        const savedPath = await exportPngWithDialog(
+          buffer,
+          `thumbnail-${card.number}-${version.versionId}.png`
+        );
+        return savedPath ? { exported: true, filePath: savedPath } : { exported: false };
+      }
+    );
+
+    registerValidatedChannel(
+      ipcMain,
+      IPC_CHANNELS.THUMBNAILS_COPY,
+      ThumbnailsNumberArgsSchema,
+      CopyImageResponseSchema,
+      async ([{ number }]) => {
+        if (!copyPngToClipboard) {
+          throw new Error('Clipboard image handler unavailable.');
+        }
+        const { buffer } = await thumbnailBoardStore.getCurrentImageBuffer(number);
+        await copyPngToClipboard(buffer);
+        return { copied: true };
+      }
     );
   }
 

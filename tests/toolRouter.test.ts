@@ -2,11 +2,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ImageProviderService } from '../electron/providers/ImageProvider';
 import { WebSearchProvider } from '../electron/providers/WebSearchProvider';
 import { ArtifactStore } from '../electron/store/ArtifactStore';
 import { LocalStore } from '../electron/store/LocalStore';
 import { NotesRecordsStore } from '../electron/store/NotesRecordsStore';
 import { SecretsManager } from '../electron/store/SecretsManager';
+import { ThumbnailBoardStore } from '../electron/store/ThumbnailBoardStore';
 import { ToolRouter, type ArtifactEvent } from '../electron/tools/ToolRouter';
 
 const tempDirs: string[] = [];
@@ -243,6 +245,104 @@ describe('ToolRouter', () => {
     expect((await router.executeTool({ name: 'scroll', arguments: { deltaY: -120 } })).ok).toBe(true);
 
     await bridge.dispose();
+  });
+
+  it('routes generate_image, edit_image, create_thumbnail, edit_thumbnail, and revert_thumbnail_version', async () => {
+    const dir = await createTempDataDir();
+    const envPath = path.join(dir, '.env.local');
+    await fs.writeFile(envPath, 'OPENAI_API_KEY=sk-test\n', 'utf8');
+    const localStore = new LocalStore(path.join(dir, 'data'));
+    const secretsManager = new SecretsManager(envPath);
+    await secretsManager.reload();
+    const artifactStore = new ArtifactStore(localStore);
+    const notesRecordsStore = new NotesRecordsStore(localStore);
+    const thumbnailBoardStore = new ThumbnailBoardStore(localStore);
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ data: [{ b64_json: Buffer.from('img-gen').toString('base64') }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ data: [{ b64_json: Buffer.from('img-edit').toString('base64') }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ data: [{ b64_json: Buffer.from('thumb-v1').toString('base64') }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ data: [{ b64_json: Buffer.from('thumb-v2').toString('base64') }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    const imageProvider = new ImageProviderService({
+      localStore,
+      secretsManager,
+      fetchFn: fetchMock
+    });
+
+    const events: ArtifactEvent[] = [];
+    const router = new ToolRouter({
+      artifactStore,
+      notesRecordsStore,
+      localStore,
+      imageProvider,
+      thumbnailBoardStore
+    });
+    router.onArtifactEvent((event) => events.push(event));
+
+    const genImgRes = await router.executeTool({
+      name: 'generate_image',
+      sessionId: 'sess-img',
+      arguments: { title: 'Astro Cat', prompt: 'Cat in space' }
+    });
+    expect(genImgRes.ok).toBe(true);
+    const genArtifact = genImgRes.data as { id: string; type: string; assetPath: string };
+    expect(genArtifact.type).toBe('image');
+
+    const editImgRes = await router.executeTool({
+      name: 'edit_image',
+      sessionId: 'sess-img',
+      arguments: { artifactId: genArtifact.id, prompt: 'Add helmet' }
+    });
+    expect(editImgRes.ok).toBe(true);
+
+    const createThumbRes = await router.executeTool({
+      name: 'create_thumbnail',
+      sessionId: 'sess-img',
+      arguments: { title: 'Video #1', prompt: 'Shocked dev' }
+    });
+    expect(createThumbRes.ok).toBe(true);
+
+    const editThumbRes = await router.executeTool({
+      name: 'edit_thumbnail',
+      sessionId: 'sess-img',
+      arguments: { number: '#1', prompt: 'Bigger text' }
+    });
+    expect(editThumbRes.ok).toBe(true);
+
+    const revertThumbRes = await router.executeTool({
+      name: 'revert_thumbnail_version',
+      sessionId: 'sess-img',
+      arguments: { number: 1, versionId: 'v1' }
+    });
+    expect(revertThumbRes.ok).toBe(true);
+
+    const board = await thumbnailBoardStore.getBoard();
+    expect(board.cards).toHaveLength(1);
+    expect(board.cards[0]?.currentVersionId).toBe('v1');
+    expect(board.cards[0]?.versions).toHaveLength(2);
+    expect(events.filter((e) => e.type === 'thumbnail_board_updated')).toHaveLength(3);
   });
 
   it('exposes web_search tool definition and routes execution to WebSearchProvider', async () => {

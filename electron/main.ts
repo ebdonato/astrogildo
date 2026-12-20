@@ -1,17 +1,21 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
   nativeTheme,
+  protocol,
   screen,
   session,
   shell,
   systemPreferences,
   Tray
 } from 'electron';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   DiagnosticsService,
@@ -21,14 +25,20 @@ import {
 import { HotkeyManager } from './hotkeys/HotkeyManager';
 import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
 import { PersonalityManager } from './personalities/PersonalityManager';
+import { ImageProviderService } from './providers/ImageProvider';
 import { WebSearchProvider } from './providers/WebSearchProvider';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
+import {
+  registerAssetProtocolHandler,
+  registerPrivilegedAssetScheme
+} from './security/AssetProtocol';
 import { buildCspHeader } from './security/csp';
 import { ArtifactStore } from './store/ArtifactStore';
 import { LocalStore } from './store/LocalStore';
 import { NotesRecordsStore } from './store/NotesRecordsStore';
 import { SecretsManager } from './store/SecretsManager';
 import { SessionStore } from './store/SessionStore';
+import { ThumbnailBoardStore } from './store/ThumbnailBoardStore';
 import { ToolRouter } from './tools/ToolRouter';
 import { ComputerUseBridge } from './windows/ComputerUseBridge';
 import { captureDisplayForComputerUse } from './windows/screenCapture';
@@ -72,14 +82,19 @@ async function bootstrap(): Promise<void> {
     });
   });
 
-  const localStore = new LocalStore(resolveAppDataDir());
+  const dataDir = resolveAppDataDir();
+  registerAssetProtocolHandler(protocol, dataDir);
+
+  const localStore = new LocalStore(dataDir);
   const sessionStore = new SessionStore(localStore);
   const personalityManager = new PersonalityManager(localStore.resolveSafePath('personalities'));
   const artifactStore = new ArtifactStore(localStore);
   const notesRecordsStore = new NotesRecordsStore(localStore);
+  const thumbnailBoardStore = new ThumbnailBoardStore(localStore);
   const secretsManager = new SecretsManager(resolveEnvFilePath());
   await secretsManager.reload();
   const initialSettings = await localStore.getSettings();
+  const imageProvider = new ImageProviderService({ localStore, secretsManager });
 
   computerUseBridge = new ComputerUseBridge({
     captureScreen: captureDisplayForComputerUse
@@ -97,6 +112,9 @@ async function bootstrap(): Promise<void> {
     artifactStore,
     notesRecordsStore,
     computerUseBridge,
+    localStore,
+    imageProvider,
+    thumbnailBoardStore,
     webSearchProvider
   });
 
@@ -204,6 +222,27 @@ async function bootstrap(): Promise<void> {
     orchestrator,
     artifactStore,
     notesRecordsStore,
+    thumbnailBoardStore,
+    copyPngToClipboard: (buffer) => {
+      const image = nativeImage.createFromBuffer(buffer);
+      clipboard.writeImage(image);
+    },
+    exportPngWithDialog: async (buffer, defaultFileName) => {
+      const saveOptions = {
+        title: 'Exportar imagem PNG',
+        defaultPath: defaultFileName,
+        filters: [{ name: 'PNG Image', extensions: ['png'] }]
+      };
+      const focused = BrowserWindow.getFocusedWindow();
+      const result = focused
+        ? await dialog.showSaveDialog(focused, saveOptions)
+        : await dialog.showSaveDialog(saveOptions);
+      if (result.canceled || !result.filePath) {
+        return null;
+      }
+      await fs.writeFile(result.filePath, buffer);
+      return result.filePath;
+    },
     windowManager,
     computerUseBridge,
     onSettingsUpdated: async (updated) => {
@@ -234,6 +273,8 @@ async function bootstrap(): Promise<void> {
   });
   trayManager.init();
 }
+
+registerPrivilegedAssetScheme(protocol);
 
 app.whenReady().then(() => {
   void bootstrap();

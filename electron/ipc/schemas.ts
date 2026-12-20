@@ -51,6 +51,14 @@ import {
   type Note,
   type NoteUpsertInput
 } from '../store/NotesRecordsStore';
+import {
+  ThumbnailBoardSchema,
+  ThumbnailCardSchema,
+  ThumbnailVersionSchema,
+  type ThumbnailBoard,
+  type ThumbnailCard,
+  type ThumbnailVersion
+} from '../store/ThumbnailBoardStore';
 import type { ArtifactEvent } from '../tools/ToolRouter';
 
 export const IPC_CHANNELS = {
@@ -76,6 +84,12 @@ export const IPC_CHANNELS = {
   RECORDS_LIST: 'records:list',
   RECORDS_UPSERT: 'records:upsert',
   RECORDS_DELETE: 'records:delete',
+  THUMBNAILS_GET_BOARD: 'thumbnails:getBoard',
+  THUMBNAILS_REVERT: 'thumbnails:revert',
+  THUMBNAILS_EXPORT: 'thumbnails:export',
+  THUMBNAILS_COPY: 'thumbnails:copy',
+  ARTIFACTS_EXPORT_IMAGE: 'artifacts:exportImage',
+  ARTIFACTS_COPY_IMAGE: 'artifacts:copyImage',
   DIAGNOSTICS_RUN: 'diagnostics:run',
   DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings',
   PERSONALITIES_LIST: 'personalities:list',
@@ -169,6 +183,15 @@ export const DeleteResultSchema = z
 export const RecordsListResponseSchema = z.array(DataRecordSchema);
 export const RecordsUpsertArgsSchema = z.tuple([DataRecordUpsertInputSchema]);
 
+export const ThumbnailsRevertArgsSchema = z.tuple([
+  z
+    .object({
+      number: z.number().int().positive(),
+      versionId: z.string().trim().min(1).max(32)
+    })
+    .strict()
+]);
+
 export const OkResultSchema = z.object({ ok: z.literal(true) }).strict();
 
 export const MascotSetIgnoreMouseArgsSchema = z.tuple([
@@ -187,12 +210,42 @@ export const ComputerUseSetEnabledArgsSchema = z.tuple([
     .strict()
 ]);
 
+export const ThumbnailsNumberArgsSchema = z.tuple([
+  z
+    .object({
+      number: z.number().int().positive()
+    })
+    .strict()
+]);
+
 export const MascotMoveArgsSchema = z.tuple([
   z
     .object({
       x: z.number().finite(),
       y: z.number().finite(),
       persist: z.boolean().optional()
+    })
+    .strict()
+]);
+
+export const ThumbnailsExportResponseSchema = z
+  .object({
+    exported: z.boolean(),
+    filePath: z.string().optional()
+  })
+  .strict();
+
+export const CopyImageResponseSchema = z
+  .object({
+    copied: z.boolean()
+  })
+  .strict();
+
+export const ArtifactImageActionArgsSchema = z.tuple([
+  z
+    .object({
+      sessionId: SafeIdSchema,
+      artifactId: SafeIdSchema
     })
     .strict()
 ]);
@@ -231,7 +284,10 @@ export {
   NoteSchema,
   NoteUpsertInputSchema,
   DataRecordSchema,
-  DataRecordUpsertInputSchema
+  DataRecordUpsertInputSchema,
+  ThumbnailBoardSchema,
+  ThumbnailCardSchema,
+  ThumbnailVersionSchema
 };
 export type {
   AppSettings,
@@ -251,5 +307,8 @@ export type {
   Note,
   NoteUpsertInput,
   DataRecord,
-  DataRecordUpsertInput
+  DataRecordUpsertInput,
+  ThumbnailBoard,
+  ThumbnailCard,
+  ThumbnailVersion
 };

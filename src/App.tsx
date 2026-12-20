@@ -16,6 +16,7 @@ import type {
   Note,
   NoteUpsertInput
 } from '../electron/store/NotesRecordsStore';
+import type { ThumbnailBoard } from '../electron/store/ThumbnailBoardStore';
 import type { AppSettings, AppSettingsPatch } from '../electron/store/settingsSchema';
 import type { SecretsStatus } from '../electron/store/SecretsManager';
 import type { ComputerUseState } from '../electron/windows/ComputerUseBridge';
@@ -96,6 +97,10 @@ export const App: React.FC = () => {
     lastError: null
   });
   const [computerUseBusy, setComputerUseBusy] = useState(false);
+  const [thumbnailBoard, setThumbnailBoard] = useState<ThumbnailBoard>({
+    nextNumber: 1,
+    cards: []
+  });
 
   const runDiagnostics = useCallback(async () => {
     if (!window.astrogildo) {
@@ -129,7 +134,8 @@ export const App: React.FC = () => {
         loadedPersonalities,
         loadedNotes,
         loadedRecords,
-        loadedComputerUse
+        loadedComputerUse,
+        loadedBoard
       ] =
         await Promise.all([
           window.astrogildo.settings.get(),
@@ -139,7 +145,8 @@ export const App: React.FC = () => {
           window.astrogildo.personalities.list(),
           window.astrogildo.notes.list(),
           window.astrogildo.records.list(),
-          window.astrogildo.computerUse.getState()
+          window.astrogildo.computerUse.getState(),
+          window.astrogildo.thumbnails.getBoard()
         ]);
       if (active) {
         setSettings(loadedSettings);
@@ -150,6 +157,7 @@ export const App: React.FC = () => {
         setNotes(loadedNotes);
         setRecords(loadedRecords);
         setComputerUseState(loadedComputerUse);
+        setThumbnailBoard(loadedBoard);
         if (loadedSession.session?.id) {
           const loadedArtifacts = await window.astrogildo.artifacts.list(loadedSession.session.id);
           if (active) {
@@ -194,6 +202,9 @@ export const App: React.FC = () => {
           break;
         case 'record_deleted':
           setRecords((prev) => prev.filter((r) => r.id !== event.recordId));
+          break;
+        case 'thumbnail_board_updated':
+          setThumbnailBoard(event.board);
           break;
       }
     });
@@ -454,6 +465,42 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCopyArtifactImage = async (sessionId: string, artifactId: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.artifacts.copyImage(sessionId, artifactId);
+  };
+
+  const handleExportArtifactImage = async (sessionId: string, artifactId: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.artifacts.exportImage(sessionId, artifactId);
+  };
+
+  const handleRevertThumbnailVersion = async (number: number, versionId: string) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    const updated = await window.astrogildo.thumbnails.revert(number, versionId);
+    setThumbnailBoard(updated);
+  };
+
+  const handleCopyThumbnail = async (number: number) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.thumbnails.copy(number);
+  };
+
+  const handleExportThumbnail = async (number: number) => {
+    if (!window.astrogildo) {
+      return;
+    }
+    await window.astrogildo.thumbnails.exportPng(number);
+  };
+
   const hasAnyVoiceKey = secretsStatus.openai || secretsStatus.gemini;
   const activeRms =
     sessionState.avatarState === 'speaking'
@@ -608,11 +655,17 @@ export const App: React.FC = () => {
             artifacts={artifacts}
             notes={notes}
             records={records}
+            thumbnailBoard={thumbnailBoard}
             onMenuSelect={handleMenuSelect}
+            onCopyImage={handleCopyArtifactImage}
+            onExportImage={handleExportArtifactImage}
             onUpsertNote={handleUpsertNote}
             onDeleteNote={handleDeleteNote}
             onUpsertRecord={handleUpsertRecord}
             onDeleteRecord={handleDeleteRecord}
+            onRevertThumbnailVersion={handleRevertThumbnailVersion}
+            onCopyThumbnail={handleCopyThumbnail}
+            onExportThumbnail={handleExportThumbnail}
           />
 
           <h2 className="panel-heading">Histórico da Session</h2>

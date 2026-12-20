@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { z } from 'zod';
+import { ImageProviderService } from '../providers/ImageProvider';
 import type { WebSearchProvider } from '../providers/WebSearchProvider';
 import {
   ArtifactCreateInputSchema,
@@ -8,6 +10,7 @@ import {
   ProgressStepSchema,
   type Artifact
 } from '../store/ArtifactStore';
+import { LocalStore } from '../store/LocalStore';
 import {
   DataRecordSchema,
   DataRecordUpsertInputSchema,
@@ -19,6 +22,10 @@ import {
   type Note
 } from '../store/NotesRecordsStore';
 import type { ComputerUseBridge } from '../windows/ComputerUseBridge';
+import {
+  ThumbnailBoardSchema,
+  ThumbnailBoardStore
+} from '../store/ThumbnailBoardStore';
 
 export const ArtifactEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('artifact_created'), artifact: ArtifactSchema }).strict(),
@@ -26,7 +33,8 @@ export const ArtifactEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('note_saved'), note: NoteSchema }).strict(),
   z.object({ type: z.literal('note_deleted'), noteId: SafeIdSchema }).strict(),
   z.object({ type: z.literal('record_saved'), record: DataRecordSchema }).strict(),
-  z.object({ type: z.literal('record_deleted'), recordId: SafeIdSchema }).strict()
+  z.object({ type: z.literal('record_deleted'), recordId: SafeIdSchema }).strict(),
+  z.object({ type: z.literal('thumbnail_board_updated'), board: ThumbnailBoardSchema }).strict()
 ]);
 
 export type ArtifactEvent = z.infer<typeof ArtifactEventSchema>;
@@ -54,6 +62,9 @@ export interface ToolRouterOptions {
   artifactStore: ArtifactStore;
   notesRecordsStore: NotesRecordsStore;
   computerUseBridge?: ComputerUseBridge;
+  localStore?: LocalStore;
+  imageProvider?: ImageProviderService;
+  thumbnailBoardStore?: ThumbnailBoardStore;
   webSearchProvider?: WebSearchProvider;
   onWorkingStateChange?: (working: boolean) => void;
 }
@@ -169,6 +180,52 @@ const ScrollToolArgsSchema = z
   })
   .strict();
 
+const ImageSizeSchema = z.enum(['1024x1024', '1536x1024', '1024x1536', 'auto']);
+
+const GenerateImageToolArgsSchema = z
+  .object({
+    title: z.string().trim().min(1).max(300),
+    prompt: z.string().trim().min(1).max(4000),
+    size: ImageSizeSchema.optional()
+  })
+  .strict();
+
+const EditImageToolArgsSchema = z
+  .object({
+    artifactId: SafeIdSchema,
+    prompt: z.string().trim().min(1).max(4000),
+    title: z.string().trim().min(1).max(300).optional(),
+    size: ImageSizeSchema.optional()
+  })
+  .strict();
+
+const ThumbnailTargetSchema = z.union([
+  z.number().int().positive(),
+  z.string().trim().min(1).max(64)
+]);
+
+const CreateThumbnailToolArgsSchema = z
+  .object({
+    title: z.string().trim().min(1).max(300),
+    prompt: z.string().trim().min(1).max(4000)
+  })
+  .strict();
+
+const EditThumbnailToolArgsSchema = z
+  .object({
+    number: ThumbnailTargetSchema,
+    prompt: z.string().trim().min(1).max(4000),
+    title: z.string().trim().min(1).max(300).optional()
+  })
+  .strict();
+
+const RevertThumbnailVersionToolArgsSchema = z
+  .object({
+    number: ThumbnailTargetSchema,
+    versionId: z.string().trim().min(1).max(32)
+  })
+  .strict();
+
 const WebSearchToolArgsSchema = z
   .object({
     query: z.string().trim().min(1).max(500),
@@ -177,14 +234,16 @@ const WebSearchToolArgsSchema = z
   .strict();
 
 /**
- * Routes model tool calls in the Electron Main process, managing ArtifactStore
- * and NotesRecordsStore persistence, AvatarState `working` transitions, and
- * `artifact:event` broadcasts to the Renderer.
+ * Routes model tool calls in the Electron Main process, managing ArtifactStore,
+ * NotesRecordsStore, ImageProviderService, and ThumbnailBoardStore persistence,
+ * AvatarState `working` transitions, and `artifact:event` broadcasts to the Renderer.
  */
 export class ToolRouter {
   private readonly artifactStore: ArtifactStore;
   private readonly notesRecordsStore: NotesRecordsStore;
   private readonly computerUseBridge?: ComputerUseBridge;
+  private readonly imageProvider?: ImageProviderService;
+  private readonly thumbnailBoardStore?: ThumbnailBoardStore;
   private readonly webSearchProvider?: WebSearchProvider;
   private readonly onWorkingStateChange?: (working: boolean) => void;
   private listeners = new Set<(event: ArtifactEvent) => void>();
@@ -193,6 +252,8 @@ export class ToolRouter {
     this.artifactStore = options.artifactStore;
     this.notesRecordsStore = options.notesRecordsStore;
     this.computerUseBridge = options.computerUseBridge;
+    this.imageProvider = options.imageProvider;
+    this.thumbnailBoardStore = options.thumbnailBoardStore;
     this.webSearchProvider = options.webSearchProvider;
     this.onWorkingStateChange = options.onWorkingStateChange;
   }
@@ -312,6 +373,77 @@ export class ToolRouter {
         name: 'list_records',
         description: 'Lista todos os Records persistidos.',
         parameters: { type: 'object', properties: {} }
+      },
+      {
+        type: 'function',
+        name: 'generate_image',
+        description:
+          'Gera uma imagem com o provedor configurado (OpenAI ou Gemini) e cria um Artifact do tipo image.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            prompt: { type: 'string' },
+            size: { type: 'string', enum: ['1024x1024', '1536x1024', '1024x1536', 'auto'] }
+          },
+          required: ['title', 'prompt']
+        }
+      },
+      {
+        type: 'function',
+        name: 'edit_image',
+        description: 'Edita uma imagem existente (Artifact tipo image) aplicando novas instruções.',
+        parameters: {
+          type: 'object',
+          properties: {
+            artifactId: { type: 'string' },
+            prompt: { type: 'string' },
+            title: { type: 'string' },
+            size: { type: 'string', enum: ['1024x1024', '1536x1024', '1024x1536', 'auto'] }
+          },
+          required: ['artifactId', 'prompt']
+        }
+      },
+      {
+        type: 'function',
+        name: 'create_thumbnail',
+        description: 'Cria uma nova thumbnail numerada (#1, #2, ...) no YouTube ThumbnailBoard.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            prompt: { type: 'string' }
+          },
+          required: ['title', 'prompt']
+        }
+      },
+      {
+        type: 'function',
+        name: 'edit_thumbnail',
+        description:
+          'Edita uma thumbnail existente do ThumbnailBoard por número (ex.: 2 ou #2), criando uma nova ThumbnailVersion.',
+        parameters: {
+          type: 'object',
+          properties: {
+            number: { type: ['number', 'string'] },
+            prompt: { type: 'string' },
+            title: { type: 'string' }
+          },
+          required: ['number', 'prompt']
+        }
+      },
+      {
+        type: 'function',
+        name: 'revert_thumbnail_version',
+        description: 'Reverte uma thumbnail do ThumbnailBoard para uma ThumbnailVersion anterior.',
+        parameters: {
+          type: 'object',
+          properties: {
+            number: { type: ['number', 'string'] },
+            versionId: { type: 'string' }
+          },
+          required: ['number', 'versionId']
+        }
       },
       {
         type: 'function',
@@ -441,6 +573,16 @@ export class ToolRouter {
           const records = await this.notesRecordsStore.listRecords();
           return { ok: true, data: records };
         }
+        case 'generate_image':
+          return await this.handleGenerateImage(call.arguments, call.sessionId);
+        case 'edit_image':
+          return await this.handleEditImage(call.arguments, call.sessionId);
+        case 'create_thumbnail':
+          return await this.handleCreateThumbnail(call.arguments);
+        case 'edit_thumbnail':
+          return await this.handleEditThumbnail(call.arguments);
+        case 'revert_thumbnail_version':
+          return await this.handleRevertThumbnailVersion(call.arguments);
         case 'web_search':
           return await this.handleWebSearch(call.arguments);
         case 'screenshot':
@@ -527,6 +669,146 @@ export class ToolRouter {
       this.emitArtifactEvent({ type: 'record_deleted', recordId: id });
     }
     return { ok: true, data: { deleted, id } };
+  }
+
+  private requireImageProvider(): ImageProviderService {
+    if (!this.imageProvider) {
+      throw new Error('ImageProviderService não configurado no ToolRouter.');
+    }
+    return this.imageProvider;
+  }
+
+  private requireThumbnailBoardStore(): ThumbnailBoardStore {
+    if (!this.thumbnailBoardStore) {
+      throw new Error('ThumbnailBoardStore não configurado no ToolRouter.');
+    }
+    return this.thumbnailBoardStore;
+  }
+
+  private async handleGenerateImage(
+    rawArgs: unknown,
+    sessionId?: string
+  ): Promise<ToolExecutionResult> {
+    if (!sessionId) {
+      return { ok: false, error: 'Active sessionId is required for generate_image.' };
+    }
+    const imageProvider = this.requireImageProvider();
+    const { title, prompt, size } = GenerateImageToolArgsSchema.parse(rawArgs);
+    const generated = await imageProvider.generateImage({ prompt, size });
+
+    const artifactId = `art-${crypto.randomUUID()}`;
+    const assetPath = await this.artifactStore.saveImageBuffer(
+      sessionId,
+      artifactId,
+      generated.imageBuffer
+    );
+
+    const artifact = await this.artifactStore.saveArtifact({
+      id: artifactId,
+      sessionId,
+      type: 'image',
+      title,
+      prompt,
+      provider: generated.provider,
+      model: generated.model,
+      assetPath
+    });
+    this.emitArtifactEvent({ type: 'artifact_created', artifact });
+    return { ok: true, data: artifact };
+  }
+
+  private async handleEditImage(
+    rawArgs: unknown,
+    sessionId?: string
+  ): Promise<ToolExecutionResult> {
+    if (!sessionId) {
+      return { ok: false, error: 'Active sessionId is required for edit_image.' };
+    }
+    const imageProvider = this.requireImageProvider();
+    const { artifactId, prompt, title, size } = EditImageToolArgsSchema.parse(rawArgs);
+    const source = await this.artifactStore.getArtifact(sessionId, artifactId);
+    if (!source || source.type !== 'image') {
+      return { ok: false, error: `Image artifact not found: ${artifactId}` };
+    }
+
+    const sourceBuffer = await this.artifactStore.readAssetBuffer(source.assetPath);
+    const edited = await imageProvider.editImage({
+      prompt,
+      sourceImage: sourceBuffer,
+      size
+    });
+
+    const newArtifactId = `art-${crypto.randomUUID()}`;
+    const assetPath = await this.artifactStore.saveImageBuffer(
+      sessionId,
+      newArtifactId,
+      edited.imageBuffer
+    );
+
+    const artifact = await this.artifactStore.saveArtifact({
+      id: newArtifactId,
+      sessionId,
+      type: 'image',
+      title: title ?? `${source.title} (Editada)`,
+      prompt,
+      provider: edited.provider,
+      model: edited.model,
+      assetPath
+    });
+    this.emitArtifactEvent({ type: 'artifact_created', artifact });
+    return { ok: true, data: artifact };
+  }
+
+  private async handleCreateThumbnail(rawArgs: unknown): Promise<ToolExecutionResult> {
+    const imageProvider = this.requireImageProvider();
+    const boardStore = this.requireThumbnailBoardStore();
+    const { title, prompt } = CreateThumbnailToolArgsSchema.parse(rawArgs);
+
+    const generated = await imageProvider.generateImage({
+      prompt,
+      size: '1536x1024'
+    });
+    const card = await boardStore.createThumbnail({
+      title,
+      prompt,
+      provider: generated.provider,
+      imageBuffer: generated.imageBuffer
+    });
+    const board = await boardStore.getBoard();
+    this.emitArtifactEvent({ type: 'thumbnail_board_updated', board });
+    return { ok: true, data: card };
+  }
+
+  private async handleEditThumbnail(rawArgs: unknown): Promise<ToolExecutionResult> {
+    const imageProvider = this.requireImageProvider();
+    const boardStore = this.requireThumbnailBoardStore();
+    const { number, prompt, title } = EditThumbnailToolArgsSchema.parse(rawArgs);
+
+    const current = await boardStore.getCurrentImageBuffer(number);
+    const edited = await imageProvider.editImage({
+      prompt,
+      sourceImage: current.buffer,
+      size: '1536x1024'
+    });
+
+    const result = await boardStore.editThumbnail({
+      target: number,
+      prompt,
+      provider: edited.provider,
+      imageBuffer: edited.imageBuffer,
+      title
+    });
+    this.emitArtifactEvent({ type: 'thumbnail_board_updated', board: result.board });
+    return { ok: true, data: result.card };
+  }
+
+  private async handleRevertThumbnailVersion(rawArgs: unknown): Promise<ToolExecutionResult> {
+    const boardStore = this.requireThumbnailBoardStore();
+    const { number, versionId } = RevertThumbnailVersionToolArgsSchema.parse(rawArgs);
+    const card = await boardStore.revertVersion(number, versionId);
+    const board = await boardStore.getBoard();
+    this.emitArtifactEvent({ type: 'thumbnail_board_updated', board });
+    return { ok: true, data: card };
   }
 
   private async handleWebSearch(rawArgs: unknown): Promise<ToolExecutionResult> {
