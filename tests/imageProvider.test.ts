@@ -142,7 +142,8 @@ describe('ImageProviderService', () => {
 
     const [genUrl, genInit] = fetchMock.mock.calls[0]!;
     expect(String(genUrl)).toContain('gemini-2.5-flash-image-custom:generateContent');
-    expect(String(genUrl)).toContain('key=gem-test-key');
+    expect(String(genUrl)).not.toContain('key=');
+    expect((genInit?.headers as Record<string, string>)['x-goog-api-key']).toBe('gem-test-key');
     expect(JSON.parse(String(genInit?.body))).toMatchObject({
       contents: [{ parts: [{ text: 'Cyberpunk thumbnail' }] }]
     });
@@ -154,7 +155,9 @@ describe('ImageProviderService', () => {
     expect(editResult.provider).toBe('gemini');
     expect(editResult.imageBuffer).toEqual(expectedEdit);
 
-    const [, editInit] = fetchMock.mock.calls[1]!;
+    const [editUrl, editInit] = fetchMock.mock.calls[1]!;
+    expect(String(editUrl)).not.toContain('key=');
+    expect((editInit?.headers as Record<string, string>)['x-goog-api-key']).toBe('gem-test-key');
     const editBody = JSON.parse(String(editInit?.body));
     expect(editBody.contents[0].parts).toHaveLength(2);
     expect(editBody.contents[0].parts[0].inlineData.data).toBe(expectedGen.toString('base64'));

@@ -295,7 +295,6 @@ describe('ToolRouter', () => {
     const router = new ToolRouter({
       artifactStore,
       notesRecordsStore,
-      localStore,
       imageProvider,
       thumbnailBoardStore
     });

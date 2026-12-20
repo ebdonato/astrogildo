@@ -14,6 +14,7 @@ export interface MascotAppProps {
 
 export const MascotApp: React.FC<MascotAppProps> = ({ confirmationSlot = null }) => {
   const [avatarState, setAvatarState] = useState<AvatarState>('idle');
+  const [avatarRms, setAvatarRms] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [sessionActive, setSessionActive] = useState(false);
@@ -57,6 +58,10 @@ export const MascotApp: React.FC<MascotAppProps> = ({ confirmationSlot = null })
       setAvatarState(next);
     });
 
+    const unsubAvatarRms = api.session.onAvatarRms?.((nextRms) => {
+      setAvatarRms(nextRms);
+    });
+
     const unsubBadge = api.window.onMascotBadge(({ count }) => {
       setBadgeCount(count);
     });
@@ -85,6 +90,7 @@ export const MascotApp: React.FC<MascotAppProps> = ({ confirmationSlot = null })
       mounted = false;
       unsubState();
       unsubAvatar();
+      unsubAvatarRms?.();
       unsubBadge();
       unsubComputerUse();
       unsubConfirmation();
@@ -294,7 +300,7 @@ export const MascotApp: React.FC<MascotAppProps> = ({ confirmationSlot = null })
           </button>
         )}
 
-        <Avatar state={avatarState} size={112} errorMessage={errorMessage} />
+        <Avatar state={avatarState} size={112} rms={avatarRms} errorMessage={errorMessage} />
 
         <div
           style={{

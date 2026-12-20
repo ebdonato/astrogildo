@@ -16,7 +16,11 @@ export function isRichArtifactEvent(event: ArtifactEvent): boolean {
   if (event.type === 'artifact_created') {
     return event.artifact.type !== 'progress';
   }
-  if (event.type === 'note_saved' || event.type === 'record_saved') {
+  if (
+    event.type === 'note_saved' ||
+    event.type === 'record_saved' ||
+    event.type === 'thumbnail_board_updated'
+  ) {
     return true;
   }
   return false;

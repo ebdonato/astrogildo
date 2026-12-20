@@ -556,6 +556,20 @@ export const App: React.FC = () => {
       : sessionState.avatarState === 'listening'
         ? inputRms
         : 0;
+  const lastRmsSentRef = useRef<{ value: number; at: number }>({ value: 0, at: 0 });
+  useEffect(() => {
+    const emitRms = window.astrogildo?.session.emitAvatarRms;
+    if (!emitRms) {
+      return;
+    }
+    const now = performance.now();
+    const prev = lastRmsSentRef.current;
+    const isResetToZero = activeRms === 0 && prev.value !== 0;
+    if (isResetToZero || now - prev.at >= 33) {
+      lastRmsSentRef.current = { value: activeRms, at: now };
+      emitRms(activeRms);
+    }
+  }, [activeRms]);
   const effectiveError = localError ?? sessionState.errorMessage;
   const messages = sessionState.session?.messages ?? [];
   const criticalIssues = diagnostics?.criticalIssues ?? [];

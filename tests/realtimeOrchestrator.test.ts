@@ -604,12 +604,129 @@ describe('RealtimeOrchestrator', () => {
     await orchestrator.stopSession();
   });
 
-  it('performs transparent reconnect preserving context on Gemini Live when personality changes', async () => {
+  it('performs transparent reconnect preserving context, layered rules, and tools on Gemini Live when personality changes', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'GEMINI_API_KEY=AIza-test-key\n'
+    );
+    await localStore.updateSettings({
+      providers: { voice: 'gemini', image: 'openai', search: 'exa' }
+    });
+    const artifactStore = new ArtifactStore(localStore);
+    const notesRecordsStore = new NotesRecordsStore(localStore);
+    const toolRouter = new ToolRouter({ artifactStore, notesRecordsStore });
+
+    const sockets: MockWebSocket[] = [];
+    const geminiAdapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        const ws = new MockWebSocket(url, headers);
+        sockets.push(ws);
+        queueMicrotask(() => ws.simulateOpen());
+        return ws;
+      }
+    });
+
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      adapters: { gemini: geminiAdapter },
+      toolRouter,
+      artifactStore
+    });
+
+    const port = new MockMessagePort();
+    orchestrator.attachAudioPort(port);
+    await orchestrator.startSession();
+    await orchestrator.sendText('Qual o status do projeto?');
+
+    await orchestrator.applyPersonality('super-optimistic');
+
+    expect(sockets).toHaveLength(2);
+    const reconnectSetup = JSON.parse(sockets[1].sent[0]);
+    const instructions = reconnectSetup.setup.systemInstruction.parts[0].text as string;
+    expect(instructions).toContain('CAMADA 1: REGRAS BASE IMUTÁVEIS');
+    expect(instructions).toContain('Super Otimista');
+    expect(instructions).toContain('Qual o status do projeto?');
+    expect(reconnectSetup.setup.tools[0].functionDeclarations.length).toBeGreaterThan(0);
+    expect(port.posted).toContainEqual({ type: 'clearPlaybackBuffer' });
+
+    await orchestrator.stopSession();
+  });
+
+  it('preserves layered Personality, session context, and tools when switching voice providers', async () => {
+    const { localStore, sessionStore, secretsManager } = await setupEnv(
+      'OPENAI_API_KEY=sk-live-test\nGEMINI_API_KEY=AIza-test-key\n'
+    );
+    await localStore.updateSettings({ personality: 'sarcastic' });
+    const artifactStore = new ArtifactStore(localStore);
+    const notesRecordsStore = new NotesRecordsStore(localStore);
+    const toolRouter = new ToolRouter({ artifactStore, notesRecordsStore });
+
+    let openaiSocket!: MockWebSocket;
+    let geminiSocket!: MockWebSocket;
+    const orchestrator = new RealtimeOrchestrator({
+      localStore,
+      sessionStore,
+      secretsManager,
+      toolRouter,
+      artifactStore,
+      adapters: {
+        openai: new OpenAIRealtimeAdapter({
+          webSocketFactory: (url, headers) => {
+            openaiSocket = new MockWebSocket(url, headers);
+            queueMicrotask(() => openaiSocket.simulateOpen());
+            return openaiSocket;
+          }
+        }),
+        gemini: new GeminiLiveAdapter({
+          webSocketFactory: (url, headers) => {
+            geminiSocket = new MockWebSocket(url, headers);
+            queueMicrotask(() => geminiSocket.simulateOpen());
+            return geminiSocket;
+          }
+        })
+      }
+    });
+
+    await orchestrator.startSession();
+    await orchestrator.sendText('Lembrar dessa frase na troca');
+
+    await orchestrator.switchVoiceProvider('gemini');
+    const geminiSetup = JSON.parse(geminiSocket.sent[0]);
+    const instructions = geminiSetup.setup.systemInstruction.parts[0].text as string;
+    expect(instructions).toContain('CAMADA 1: REGRAS BASE IMUTÁVEIS');
+    expect(instructions).toContain('Sarcástico');
+    expect(instructions).toContain('Lembrar dessa frase na troca');
+    expect(geminiSetup.setup.tools[0].functionDeclarations.length).toBeGreaterThan(0);
+
+    await orchestrator.switchVoiceProvider('openai');
+    const openaiUpdate = JSON.parse(openaiSocket.sent[0]);
+    expect(openaiUpdate.session.instructions).toContain('CAMADA 1: REGRAS BASE IMUTÁVEIS');
+    expect(openaiUpdate.session.instructions).toContain('Sarcástico');
+    expect(openaiUpdate.session.tools.length).toBeGreaterThan(0);
+
+    await orchestrator.stopSession();
+  });
+
+  it('records artifactId in session.artifactIds for generate_image and edit_image tool calls', async () => {
     const { localStore, sessionStore, secretsManager } = await setupEnv(
       'OPENAI_API_KEY=sk-live-test\n'
     );
+    const artifactStore = new ArtifactStore(localStore);
+    const notesRecordsStore = new NotesRecordsStore(localStore);
+    const toolRouter = new ToolRouter({ artifactStore, notesRecordsStore });
 
-    const geminiReconnectCalls: Array<{ instructions: string; sessionContext: string }> = [];
+    const executeSpy = vi.spyOn(toolRouter, 'executeTool');
+    executeSpy
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { id: 'img-gen-1', type: 'image', title: 'Gerada' }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { id: 'img-edit-2', type: 'image', title: 'Editada' }
+      });
+
     let socket!: MockWebSocket;
     const adapter = new OpenAIRealtimeAdapter({
       webSocketFactory: (url, headers) => {
@@ -624,27 +741,28 @@ describe('RealtimeOrchestrator', () => {
       sessionStore,
       secretsManager,
       adapter,
-      onGeminiPersonalityReconnect: async (payload) => {
-        geminiReconnectCalls.push(payload);
-      }
+      toolRouter,
+      artifactStore
     });
 
-    const port = new MockMessagePort();
-    orchestrator.attachAudioPort(port);
     await orchestrator.startSession();
-    await orchestrator.sendText('Qual o status do projeto?');
 
-    // Simulate active Gemini provider session
-    const internalSession = (orchestrator as unknown as { state: { session: { provider: string } } }).state.session;
-    internalSession.provider = 'gemini';
+    socket.simulateServerMessage({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-gen',
+      name: 'generate_image',
+      arguments: JSON.stringify({ title: 'Gerada', prompt: 'um gato' })
+    });
+    socket.simulateServerMessage({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-edit',
+      name: 'edit_image',
+      arguments: JSON.stringify({ artifactId: 'img-gen-1', prompt: 'chapéu azul' })
+    });
 
-    await orchestrator.applyPersonality('super-optimistic');
+    await new Promise((resolve) => setTimeout(resolve, 40));
 
-    expect(geminiReconnectCalls).toHaveLength(1);
-    expect(geminiReconnectCalls[0].instructions).toContain('Super Otimista');
-    expect(geminiReconnectCalls[0].sessionContext).toContain('Qual o status do projeto?');
-    expect(port.posted).toContainEqual({ type: 'clearPlaybackBuffer' });
-
+    expect(orchestrator.getState().session?.artifactIds).toEqual(['img-gen-1', 'img-edit-2']);
     await orchestrator.stopSession();
   });
 });

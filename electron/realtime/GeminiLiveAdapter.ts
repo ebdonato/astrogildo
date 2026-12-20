@@ -23,6 +23,30 @@ function normalizeGeminiModel(model: string): string {
   return trimmed.startsWith('models/') ? trimmed : `models/${trimmed}`;
 }
 
+function toGeminiFunctionDeclarations(
+  tools?: Array<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(tools) || tools.length === 0) {
+    return [];
+  }
+  const declarations: Array<Record<string, unknown>> = [];
+  for (const tool of tools) {
+    const name = typeof tool.name === 'string' ? tool.name : '';
+    if (!name) {
+      continue;
+    }
+    const decl: Record<string, unknown> = { name };
+    if (typeof tool.description === 'string') {
+      decl.description = tool.description;
+    }
+    if (tool.parameters && typeof tool.parameters === 'object') {
+      decl.parameters = tool.parameters;
+    }
+    declarations.push(decl);
+  }
+  return declarations;
+}
+
 /**
  * Translates Gemini Multimodal Live API WebSocket protocol events to/from typed internal events.
  * Downsamples 24kHz PCM16 input to 16kHz PCM16 before sending `realtimeInput.mediaChunks`,
@@ -34,6 +58,7 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
   private listeners = new Set<(event: RealtimeAdapterEvent) => void>();
   private responseActive = false;
   private accumulatedAssistantText = '';
+  private pendingToolCallNames = new Map<string, string>();
 
   constructor(options: GeminiLiveAdapterOptions = {}) {
     this.webSocketFactory = options.webSocketFactory ?? defaultWebSocketFactory;
@@ -59,6 +84,7 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
 
     this.responseActive = false;
     this.accumulatedAssistantText = '';
+    this.pendingToolCallNames.clear();
 
     const headers: Record<string, string> = {
       'x-goog-api-key': options.apiKey
@@ -66,6 +92,8 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
 
     const socket = this.webSocketFactory(GEMINI_LIVE_WS_URL, headers);
     this.socket = socket;
+
+    const functionDeclarations = toGeminiFunctionDeclarations(options.tools);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -93,6 +121,11 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
               systemInstruction: {
                 parts: [{ text: options.instructions ?? DEFAULT_REALTIME_INSTRUCTIONS }]
               },
+              ...(functionDeclarations.length > 0
+                ? {
+                    tools: [{ functionDeclarations }]
+                  }
+                : {}),
               realtimeInputConfig: {
                 automaticActivityDetection: {
                   disabled: options.voiceInputMode === 'push_to_talk'
@@ -207,6 +240,22 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
     // Gemini Live cancels active generation automatically on client barge-in / new input.
   }
 
+  sendToolResult(callId: string, output: unknown): void {
+    const name = this.pendingToolCallNames.get(callId);
+    this.pendingToolCallNames.delete(callId);
+    this.sendJson({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: callId,
+            ...(name ? { name } : {}),
+            response: { output }
+          }
+        ]
+      }
+    });
+  }
+
   private sendJson(payload: Record<string, unknown>): void {
     if (!this.socket || this.socket.readyState !== 1) {
       return;
@@ -237,6 +286,13 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
     }
 
     const serverContent = msg.serverContent as Record<string, unknown> | undefined;
+    const toolCall = (msg.toolCall ?? serverContent?.toolCall) as
+      | { functionCalls?: unknown[] }
+      | undefined;
+    if (toolCall && Array.isArray(toolCall.functionCalls)) {
+      this.emitToolCalls(toolCall.functionCalls);
+    }
+
     if (!serverContent || typeof serverContent !== 'object') {
       return;
     }
@@ -309,6 +365,37 @@ export class GeminiLiveAdapter implements RealtimeAdapter {
       this.accumulatedAssistantText = '';
       this.responseActive = false;
       this.emit({ type: 'speech_started' });
+    }
+  }
+
+  private emitToolCalls(functionCalls: unknown[]): void {
+    for (const rawCall of functionCalls) {
+      if (!rawCall || typeof rawCall !== 'object') {
+        continue;
+      }
+      const call = rawCall as { id?: unknown; name?: unknown; args?: unknown };
+      const name = typeof call.name === 'string' ? call.name : '';
+      const callId = typeof call.id === 'string' ? call.id : name;
+      if (!callId || !name) {
+        continue;
+      }
+      let parsedArgs: unknown = {};
+      if (typeof call.args === 'string' && call.args.trim().length > 0) {
+        try {
+          parsedArgs = JSON.parse(call.args);
+        } catch {
+          parsedArgs = {};
+        }
+      } else if (call.args !== undefined) {
+        parsedArgs = call.args;
+      }
+      this.pendingToolCallNames.set(callId, name);
+      this.emit({
+        type: 'tool_call',
+        callId,
+        name,
+        arguments: parsedArgs
+      });
     }
   }
 }

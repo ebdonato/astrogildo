@@ -19,7 +19,6 @@ import type { ConfirmationDecision } from '../windows/riskClassifier';
 import { GeminiLiveAdapter } from './GeminiLiveAdapter';
 import { OpenAIRealtimeAdapter } from './OpenAIRealtimeAdapter';
 import {
-  DEFAULT_REALTIME_INSTRUCTIONS,
   type RealtimeAdapter,
   type RealtimeAdapterEvent,
   type VoiceInputMode
@@ -66,10 +65,6 @@ export interface RealtimeOrchestratorOptions {
   adapter?: RealtimeAdapter;
   adapters?: Partial<Record<VoiceProvider, RealtimeAdapter>>;
   personalityManager?: PersonalityManager;
-  onGeminiPersonalityReconnect?: (payload: {
-    instructions: string;
-    sessionContext: string;
-  }) => Promise<void>;
   toolRouter?: ToolRouter;
   artifactStore?: ArtifactStore;
   computerUseBridge?: ComputerUseBridge;
@@ -77,31 +72,6 @@ export interface RealtimeOrchestratorOptions {
 
 const DEFAULT_OPENAI_REALTIME_MODEL = 'gpt-4o-realtime-preview';
 const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-2.0-flash-live-001';
-
-function buildReconnectContextSummary(session: SessionRecord): string {
-  const recentMessages = session.messages.slice(-10);
-  if (recentMessages.length === 0 && session.artifactIds.length === 0) {
-    return DEFAULT_REALTIME_INSTRUCTIONS;
-  }
-
-  const lines: string[] = [
-    DEFAULT_REALTIME_INSTRUCTIONS,
-    '',
-    'Resumo do contexto recente da Session (mantido após troca de provedor):'
-  ];
-
-  for (const msg of recentMessages) {
-    const speaker =
-      msg.role === 'user' ? 'Usuário' : msg.role === 'assistant' ? 'Astrogildo' : 'Sistema';
-    lines.push(`- ${speaker} (${msg.modality}): ${msg.text}`);
-  }
-
-  if (session.artifactIds.length > 0) {
-    lines.push(`- Artifacts produzidos nesta Session: ${session.artifactIds.join(', ')}`);
-  }
-
-  return lines.join('\n');
-}
 
 /**
  * Coordinates the active voice/text Session in the Electron Main process,
@@ -115,10 +85,6 @@ export class RealtimeOrchestrator {
   private readonly adapters: Record<VoiceProvider, RealtimeAdapter>;
   private activeAdapter: RealtimeAdapter;
   private readonly personalityManager: PersonalityManager;
-  private readonly onGeminiPersonalityReconnect?: (payload: {
-    instructions: string;
-    sessionContext: string;
-  }) => Promise<void>;
   private readonly toolRouter?: ToolRouter;
   private readonly artifactStore?: ArtifactStore;
   private readonly computerUseBridge?: ComputerUseBridge;
@@ -158,7 +124,6 @@ export class RealtimeOrchestrator {
     this.personalityManager =
       options.personalityManager ??
       new PersonalityManager(this.localStore.resolveSafePath('personalities'));
-    this.onGeminiPersonalityReconnect = options.onGeminiPersonalityReconnect;
     this.pttStateMachine = new PushToTalkStateMachine({
       onTransmitStart: () => {
         if (!this.state.active || this.state.muted || this.state.voiceInputMode !== 'push_to_talk') {
@@ -358,7 +323,8 @@ export class RealtimeOrchestrator {
     }
 
     const currentSession = this.state.session;
-    const instructions = buildReconnectContextSummary(currentSession);
+    const sessionContext = this.buildSessionContextSummary(currentSession);
+    const instructions = await this.buildLayeredInstructions(settings.personality, sessionContext);
     const previousAdapter = this.activeAdapter;
     const nextAdapter = this.adapters[nextProvider];
 
@@ -382,7 +348,8 @@ export class RealtimeOrchestrator {
         apiKey,
         model,
         voiceInputMode: this.state.voiceInputMode,
-        instructions
+        instructions,
+        tools: this.toolRouter?.getToolDefinitions() as unknown as Array<Record<string, unknown>>
       });
 
       const activeSession = this.state.session ?? currentSession;
@@ -527,9 +494,7 @@ export class RealtimeOrchestrator {
     } else if (this.state.session.provider === 'gemini') {
       this.assistantSpeaking = false;
       this.sendClearPlaybackBuffer();
-      if (this.onGeminiPersonalityReconnect) {
-        await this.onGeminiPersonalityReconnect({ instructions, sessionContext });
-      } else if (this.activeAdapter.isConnected()) {
+      if (this.activeAdapter.isConnected()) {
         const settings = await this.localStore.getSettings();
         const { apiKey, model } = this.resolveProviderCredentials('gemini', settings);
         if (apiKey) {
@@ -538,7 +503,8 @@ export class RealtimeOrchestrator {
             apiKey,
             model,
             voiceInputMode: this.state.voiceInputMode,
-            instructions
+            instructions,
+            tools: this.toolRouter?.getToolDefinitions() as unknown as Array<Record<string, unknown>>
           });
         }
       }
@@ -556,15 +522,24 @@ export class RealtimeOrchestrator {
     return composeSystemPrompt({ personality, sessionContext });
   }
 
-  private buildSessionContextSummary(): string {
-    const messages = this.state.session?.messages ?? [];
-    if (messages.length === 0) {
+  private buildSessionContextSummary(session: SessionRecord | null = this.state.session): string {
+    if (!session) {
       return '';
     }
-    return messages
-      .slice(-8)
-      .map((m) => `${m.role}: ${m.text}`)
-      .join('\n');
+    const recentMessages = session.messages.slice(-10);
+    if (recentMessages.length === 0 && session.artifactIds.length === 0) {
+      return '';
+    }
+    const lines: string[] = [];
+    for (const msg of recentMessages) {
+      const speaker =
+        msg.role === 'user' ? 'Usuário' : msg.role === 'assistant' ? 'Astrogildo' : 'Sistema';
+      lines.push(`- ${speaker} (${msg.modality}): ${msg.text}`);
+    }
+    if (session.artifactIds.length > 0) {
+      lines.push(`- Artifacts produzidos nesta Session: ${session.artifactIds.join(', ')}`);
+    }
+    return lines.join('\n');
   }
 
   commitPushToTalk(): void {
@@ -778,7 +753,7 @@ export class RealtimeOrchestrator {
 
       if (
         result.ok &&
-        name === 'create_artifact' &&
+        (name === 'create_artifact' || name === 'generate_image' || name === 'edit_image') &&
         result.data &&
         typeof result.data === 'object' &&
         'id' in result.data &&
