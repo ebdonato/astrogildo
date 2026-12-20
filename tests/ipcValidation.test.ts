@@ -16,6 +16,7 @@ import {
   IpcMainLike,
   registerIpcHandlers
 } from '../electron/ipc/registerIpcHandlers';
+import { AvatarRmsSchema } from '../electron/ipc/schemas';
 
 class FakeIpcMain implements IpcMainLike {
   private readonly handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown>();
@@ -499,5 +500,14 @@ describe('IPC Zod validation & handlers', () => {
     ).rejects.toThrow();
 
     await bridge.dispose();
+  });
+
+  it('validates AvatarRmsSchema within [0, 1]', () => {
+    expect(AvatarRmsSchema.parse(0)).toBe(0);
+    expect(AvatarRmsSchema.parse(0.42)).toBe(0.42);
+    expect(AvatarRmsSchema.parse(1)).toBe(1);
+    expect(() => AvatarRmsSchema.parse(-0.1)).toThrow();
+    expect(() => AvatarRmsSchema.parse(1.1)).toThrow();
+    expect(() => AvatarRmsSchema.parse(Number.NaN)).toThrow();
   });
 });

@@ -24,6 +24,7 @@ import {
 } from './diagnostics/DiagnosticsService';
 import { HotkeyManager } from './hotkeys/HotkeyManager';
 import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
+import { AvatarRmsSchema } from './ipc/schemas';
 import { PersonalityManager } from './personalities/PersonalityManager';
 import { ImageProviderService } from './providers/ImageProvider';
 import { WebSearchProvider } from './providers/WebSearchProvider';
@@ -119,7 +120,6 @@ async function bootstrap(): Promise<void> {
     artifactStore,
     notesRecordsStore,
     computerUseBridge,
-    localStore,
     imageProvider,
     thumbnailBoardStore,
     webSearchProvider
@@ -177,6 +177,13 @@ async function bootstrap(): Promise<void> {
 
   orchestrator.onAvatarStateChange((avatarState) => {
     windowManager?.broadcast(IPC_CHANNELS.AVATAR_STATE, avatarState);
+  });
+
+  ipcMain.on(IPC_CHANNELS.AVATAR_RMS, (_event, rawRms: unknown) => {
+    const parsed = AvatarRmsSchema.safeParse(rawRms);
+    if (parsed.success) {
+      windowManager?.broadcast(IPC_CHANNELS.AVATAR_RMS, parsed.data);
+    }
   });
 
   ipcMain.on(IPC_CHANNELS.AUDIO_CONNECT_PORT, (event) => {

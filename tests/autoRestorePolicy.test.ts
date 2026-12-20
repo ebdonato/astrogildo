@@ -85,9 +85,42 @@ const RECORD_EVENT: ArtifactEvent = {
   }
 };
 
+const THUMBNAIL_BOARD_EVENT: ArtifactEvent = {
+  type: 'thumbnail_board_updated',
+  board: {
+    nextNumber: 2,
+    cards: [
+      {
+        number: 1,
+        id: 'thumb-1',
+        title: 'Thumb 1',
+        currentVersionId: 'v1',
+        versions: [
+          {
+            versionId: 'v1',
+            prompt: 'um fundo neon',
+            provider: 'openai',
+            assetPath: 'thumbnails/1/v1.png',
+            createdAt: NOW
+          }
+        ],
+        createdAt: NOW,
+        updatedAt: NOW
+      }
+    ]
+  }
+};
+
 describe('autoRestorePolicy', () => {
   it('auto-restores MainWindow for rich artifacts when MainWindow is hidden, autoOpenOnArtifact is true, and ComputerUseMode is inactive', () => {
-    for (const event of [MARKDOWN_EVENT, MENU_EVENT, MERMAID_EVENT, NOTE_EVENT, RECORD_EVENT]) {
+    for (const event of [
+      MARKDOWN_EVENT,
+      MENU_EVENT,
+      MERMAID_EVENT,
+      NOTE_EVENT,
+      RECORD_EVENT,
+      THUMBNAIL_BOARD_EVENT
+    ]) {
       expect(isRichArtifactEvent(event)).toBe(true);
       expect(
         shouldAutoRestoreMainWindow({

@@ -38,8 +38,11 @@ export const NotesRecordsView: React.FC<NotesRecordsViewProps> = ({
 
   // Record editor state
   const [editingRecordId, setEditingRecordId] = useState<string | undefined>(undefined);
+  const [recordKind, setRecordKind] = useState<'kv' | 'table'>('kv');
   const [recordTitle, setRecordTitle] = useState('');
   const [recordEntries, setRecordEntries] = useState<RecordEntry[]>([{ key: '', value: '' }]);
+  const [recordColumns, setRecordColumns] = useState<string[]>(['Coluna 1']);
+  const [recordRows, setRecordRows] = useState<Array<Record<string, string>>>([{}]);
   const [recordFormOpen, setRecordFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -77,17 +80,31 @@ export const NotesRecordsView: React.FC<NotesRecordsViewProps> = ({
 
   const openNewRecord = () => {
     setEditingRecordId(undefined);
+    setRecordKind('kv');
     setRecordTitle('');
     setRecordEntries([{ key: '', value: '' }]);
+    setRecordColumns(['Coluna 1']);
+    setRecordRows([{}]);
     setRecordFormOpen(true);
   };
 
   const openEditRecord = (record: DataRecord) => {
     setEditingRecordId(record.id);
+    setRecordKind(record.kind);
     setRecordTitle(record.title);
-    setRecordEntries(
-      record.entries.length > 0 ? record.entries.map((item) => ({ ...item })) : [{ key: '', value: '' }]
-    );
+    if (record.kind === 'table') {
+      setRecordColumns(record.columns.length > 0 ? [...record.columns] : ['Coluna 1']);
+      setRecordRows(record.rows.length > 0 ? record.rows.map((row) => ({ ...row })) : [{}]);
+      setRecordEntries([{ key: '', value: '' }]);
+    } else {
+      setRecordEntries(
+        record.entries.length > 0
+          ? record.entries.map((item) => ({ ...item }))
+          : [{ key: '', value: '' }]
+      );
+      setRecordColumns(['Coluna 1']);
+      setRecordRows([{}]);
+    }
     setRecordFormOpen(true);
   };
 
@@ -96,17 +113,35 @@ export const NotesRecordsView: React.FC<NotesRecordsViewProps> = ({
     if (!recordTitle.trim() || busy) {
       return;
     }
-    const cleanEntries = recordEntries
-      .map((entry) => ({ key: entry.key.trim(), value: entry.value }))
-      .filter((entry) => entry.key.length > 0);
     setBusy(true);
     try {
-      await onUpsertRecord({
-        ...(editingRecordId ? { id: editingRecordId } : {}),
-        title: recordTitle.trim(),
-        kind: 'kv',
-        entries: cleanEntries
-      });
+      if (recordKind === 'table') {
+        const cleanColumns = recordColumns.map((col) => col.trim()).filter((col) => col.length > 0);
+        const cleanRows = recordRows.map((row) => {
+          const nextRow: Record<string, string> = {};
+          for (const col of cleanColumns) {
+            nextRow[col] = row[col] ?? '';
+          }
+          return nextRow;
+        });
+        await onUpsertRecord({
+          ...(editingRecordId ? { id: editingRecordId } : {}),
+          title: recordTitle.trim(),
+          kind: 'table',
+          columns: cleanColumns,
+          rows: cleanRows
+        });
+      } else {
+        const cleanEntries = recordEntries
+          .map((entry) => ({ key: entry.key.trim(), value: entry.value }))
+          .filter((entry) => entry.key.length > 0);
+        await onUpsertRecord({
+          ...(editingRecordId ? { id: editingRecordId } : {}),
+          title: recordTitle.trim(),
+          kind: 'kv',
+          entries: cleanEntries
+        });
+      }
       setRecordFormOpen(false);
     } finally {
       setBusy(false);
@@ -219,39 +254,119 @@ export const NotesRecordsView: React.FC<NotesRecordsViewProps> = ({
                 onChange={(e) => setRecordTitle(e.target.value)}
                 required
               />
-              {recordEntries.map((entry, idx) => (
-                <div key={idx} className="record-entry-row">
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="Chave"
-                    value={entry.key}
-                    onChange={(e) => {
-                      const next = [...recordEntries];
-                      next[idx] = { ...entry, key: e.target.value };
-                      setRecordEntries(next);
-                    }}
-                  />
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="Valor"
-                    value={entry.value}
-                    onChange={(e) => {
-                      const next = [...recordEntries];
-                      next[idx] = { ...entry, value: e.target.value };
-                      setRecordEntries(next);
-                    }}
-                  />
-                </div>
-              ))}
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setRecordEntries([...recordEntries, { key: '', value: '' }])}
+              <select
+                className="select"
+                value={recordKind}
+                onChange={(e) => setRecordKind(e.target.value as 'kv' | 'table')}
+                aria-label="Tipo do Registro"
               >
-                + Adicionar campo
-              </button>
+                <option value="kv">Chave-Valor</option>
+                <option value="table">Tabela</option>
+              </select>
+              {recordKind === 'table' ? (
+                <>
+                  <div className="record-entry-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    {recordColumns.map((col, cIdx) => (
+                      <input
+                        key={cIdx}
+                        type="text"
+                        className="input"
+                        placeholder={`Coluna ${cIdx + 1}`}
+                        value={col}
+                        onChange={(e) => {
+                          const prevCol = recordColumns[cIdx];
+                          const nextCol = e.target.value;
+                          const nextCols = [...recordColumns];
+                          nextCols[cIdx] = nextCol;
+                          setRecordColumns(nextCols);
+                          if (prevCol !== nextCol) {
+                            setRecordRows((prevRows) =>
+                              prevRows.map((row) => {
+                                const updated = { ...row };
+                                if (prevCol in updated) {
+                                  updated[nextCol] = updated[prevCol];
+                                  delete updated[prevCol];
+                                }
+                                return updated;
+                              })
+                            );
+                          }
+                        }}
+                      />
+                    ))}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        setRecordColumns([...recordColumns, `Coluna ${recordColumns.length + 1}`])
+                      }
+                    >
+                      + Coluna
+                    </button>
+                  </div>
+                  {recordRows.map((row, rIdx) => (
+                    <div key={rIdx} className="record-entry-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                      {recordColumns.map((col, cIdx) => (
+                        <input
+                          key={cIdx}
+                          type="text"
+                          className="input"
+                          placeholder={col || `Coluna ${cIdx + 1}`}
+                          value={row[col] ?? ''}
+                          onChange={(e) => {
+                            const nextRows = [...recordRows];
+                            nextRows[rIdx] = { ...nextRows[rIdx], [col]: e.target.value };
+                            setRecordRows(nextRows);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setRecordRows([...recordRows, {}])}
+                  >
+                    + Adicionar linha
+                  </button>
+                </>
+              ) : (
+                <>
+                  {recordEntries.map((entry, idx) => (
+                    <div key={idx} className="record-entry-row">
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Chave"
+                        value={entry.key}
+                        onChange={(e) => {
+                          const next = [...recordEntries];
+                          next[idx] = { ...entry, key: e.target.value };
+                          setRecordEntries(next);
+                        }}
+                      />
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Valor"
+                        value={entry.value}
+                        onChange={(e) => {
+                          const next = [...recordEntries];
+                          next[idx] = { ...entry, value: e.target.value };
+                          setRecordEntries(next);
+                        }}
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setRecordEntries([...recordEntries, { key: '', value: '' }])}
+                  >
+                    + Adicionar campo
+                  </button>
+                </>
+              )}
               <div className="crud-form-actions">
                 <button type="button" className="btn btn-sm" onClick={() => setRecordFormOpen(false)}>
                   Cancelar

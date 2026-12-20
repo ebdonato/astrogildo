@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import {
   AppSettingsPatchSchema,
   ArtifactImageActionArgsSchema,
+  AvatarRmsSchema,
   ArtifactsListArgsSchema,
   ArtifactsMenuSelectArgsSchema,
   ComputerUseRespondConfirmationArgsSchema,
@@ -63,6 +64,8 @@ export interface AstrogildoApi {
     getState: () => Promise<SessionRuntimeState>;
     onStateSync: (listener: (state: SessionRuntimeState) => void) => () => void;
     onAvatarState: (listener: (avatarState: AvatarState) => void) => () => void;
+    emitAvatarRms: (rms: number) => void;
+    onAvatarRms: (listener: (rms: number) => void) => () => void;
   };
   voice: {
     setMode: (mode: VoiceInputMode) => Promise<SessionRuntimeState>;
@@ -171,6 +174,18 @@ const api: AstrogildoApi = {
       ipcRenderer.on(IPC_CHANNELS.AVATAR_STATE, handler);
       return () => {
         ipcRenderer.removeListener(IPC_CHANNELS.AVATAR_STATE, handler);
+      };
+    },
+    emitAvatarRms: (rms: number) => {
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(rms) ? rms : 0));
+      const validated = AvatarRmsSchema.parse(clamped);
+      ipcRenderer.send(IPC_CHANNELS.AVATAR_RMS, validated);
+    },
+    onAvatarRms: (listener) => {
+      const handler = (_event: unknown, rms: number) => listener(rms);
+      ipcRenderer.on(IPC_CHANNELS.AVATAR_RMS, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.AVATAR_RMS, handler);
       };
     }
   },

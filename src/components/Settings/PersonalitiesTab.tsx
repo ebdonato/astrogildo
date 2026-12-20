@@ -36,7 +36,7 @@ export const PersonalitiesTab: React.FC<PersonalitiesTabProps> = ({
   const [selectedForEdit, setSelectedForEdit] = useState<string>(activeSlug);
   const [creatingNew, setCreatingNew] = useState(false);
   const [newSlug, setNewSlug] = useState('');
-  const [draftContent, setDraftContent] = useState('');
+  const [draftContent, setDraftContent] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -83,7 +83,8 @@ export const PersonalitiesTab: React.FC<PersonalitiesTabProps> = ({
       setErrorMsg('Informe um slug válido (letras minúsculas, números e hífens).');
       return;
     }
-    if (!draftContent.trim()) {
+    const contentToSave = draftContent ?? (!creatingNew ? inspected?.content ?? '' : '');
+    if (!contentToSave.trim()) {
       setErrorMsg('O conteúdo Markdown não pode ficar vazio.');
       return;
     }
@@ -92,7 +93,7 @@ export const PersonalitiesTab: React.FC<PersonalitiesTabProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const saved = await onSavePersonality({ slug, content: draftContent });
+      const saved = await onSavePersonality({ slug, content: contentToSave });
       setCreatingNew(false);
       setSelectedForEdit(saved.slug);
       setDraftContent(saved.content);
@@ -111,6 +112,7 @@ export const PersonalitiesTab: React.FC<PersonalitiesTabProps> = ({
     try {
       await onDeletePersonality(slug);
       setSelectedForEdit('default');
+      setDraftContent(null);
       setStatusMsg(`Personalidade "${slug}" excluída.`);
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : String(error));
@@ -206,7 +208,7 @@ export const PersonalitiesTab: React.FC<PersonalitiesTabProps> = ({
                 <span className="field-label">Conteúdo Markdown</span>
                 <textarea
                   className="input personality-textarea"
-                  value={draftContent}
+                  value={draftContent ?? ''}
                   onChange={(e) => setDraftContent(e.target.value)}
                   rows={10}
                 />
@@ -262,7 +264,7 @@ export const PersonalitiesTab: React.FC<PersonalitiesTabProps> = ({
                     </span>
                     <textarea
                       className="input personality-textarea"
-                      value={draftContent || inspected.content}
+                      value={draftContent ?? inspected.content}
                       onChange={(e) => setDraftContent(e.target.value)}
                       rows={10}
                     />

@@ -216,4 +216,92 @@ describe('GeminiLiveAdapter', () => {
     expect(events[5]).toEqual({ type: 'response_done' });
     expect(events[6]).toEqual({ type: 'speech_started' });
   });
+
+  it('passes functionDeclarations in setup, emits tool_call events, and sends toolResponse.functionResponses', async () => {
+    let socket!: MockWebSocket;
+    const adapter = new GeminiLiveAdapter({
+      webSocketFactory: (url, headers) => {
+        socket = new MockWebSocket(url, headers);
+        queueMicrotask(() => socket.simulateOpen());
+        return socket;
+      }
+    });
+
+    const events: RealtimeAdapterEvent[] = [];
+    adapter.onEvent((e) => events.push(e));
+
+    await adapter.connect({
+      apiKey: 'AIza-test-key',
+      model: 'gemini-2.0-flash-live-001',
+      voiceInputMode: 'toggle',
+      tools: [
+        {
+          type: 'function',
+          name: 'save_note',
+          description: 'Salva uma Note Markdown.',
+          parameters: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              content: { type: 'string' }
+            },
+            required: ['title', 'content']
+          }
+        }
+      ]
+    });
+
+    const setupMsg = JSON.parse(socket.sent[0]);
+    expect(setupMsg.setup.tools).toEqual([
+      {
+        functionDeclarations: [
+          {
+            name: 'save_note',
+            description: 'Salva uma Note Markdown.',
+            parameters: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                content: { type: 'string' }
+              },
+              required: ['title', 'content']
+            }
+          }
+        ]
+      }
+    ]);
+
+    socket.simulateServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'gem-call-1',
+            name: 'save_note',
+            args: { title: 'Ideia', content: 'Texto' }
+          }
+        ]
+      }
+    });
+
+    expect(events).toContainEqual({
+      type: 'tool_call',
+      callId: 'gem-call-1',
+      name: 'save_note',
+      arguments: { title: 'Ideia', content: 'Texto' }
+    });
+
+    adapter.sendToolResult('gem-call-1', { ok: true, data: { id: 'note-1' } });
+    const toolRespMsg = JSON.parse(socket.sent[1]);
+    expect(toolRespMsg).toEqual({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: 'gem-call-1',
+            name: 'save_note',
+            response: { output: { ok: true, data: { id: 'note-1' } } }
+          }
+        ]
+      }
+    });
+  });
 });

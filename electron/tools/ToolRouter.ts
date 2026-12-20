@@ -10,7 +10,6 @@ import {
   ProgressStepSchema,
   type Artifact
 } from '../store/ArtifactStore';
-import { LocalStore } from '../store/LocalStore';
 import {
   DataRecordSchema,
   DataRecordUpsertInputSchema,
@@ -66,7 +65,6 @@ export interface ToolRouterOptions {
   artifactStore: ArtifactStore;
   notesRecordsStore: NotesRecordsStore;
   computerUseBridge?: ComputerUseBridge;
-  localStore?: LocalStore;
   imageProvider?: ImageProviderService;
   thumbnailBoardStore?: ThumbnailBoardStore;
   webSearchProvider?: WebSearchProvider;
@@ -478,11 +476,11 @@ export class ToolRouter {
           required: ['query']
         }
       },
-      ...(this.computerUseBridge ? this.getComputerUseLevel1Definitions() : [])
+      ...(this.computerUseBridge ? this.getComputerUseToolDefinitions() : [])
     ];
   }
 
-  private getComputerUseLevel1Definitions(): ToolDefinition[] {
+  private getComputerUseToolDefinitions(): ToolDefinition[] {
     return [
       {
         type: 'function',
@@ -887,46 +885,71 @@ export class ToolRouter {
       };
     }
 
-    let parsedArgs: Record<string, unknown> = {};
-    let uiaElement: UiaElementRef | null = null;
+    type ComputerUseActionHandler = {
+      parse: (input: unknown) => Record<string, unknown>;
+      needsPointUia?: boolean;
+      execute: (args: Record<string, unknown>) => Promise<unknown>;
+    };
 
-    switch (name) {
-      case 'screenshot':
-        parsedArgs = ScreenshotToolArgsSchema.parse(rawArgs ?? {});
-        break;
-      case 'inspect_ui':
-        parsedArgs = InspectUiToolArgsSchema.parse(rawArgs ?? {});
-        break;
-      case 'click': {
-        const args = ClickToolArgsSchema.parse(rawArgs);
-        parsedArgs = args;
-        uiaElement = await bridge.getElementAt(args.x, args.y);
-        break;
+    const actionHandlers: Record<string, ComputerUseActionHandler> = {
+      screenshot: {
+        parse: (input) => ScreenshotToolArgsSchema.parse(input ?? {}),
+        execute: (args) => bridge.screenshot(args.displayId as number | undefined)
+      },
+      inspect_ui: {
+        parse: (input) => InspectUiToolArgsSchema.parse(input ?? {}),
+        execute: (args) =>
+          bridge.inspectUi(args as { maxDepth?: number; maxElements?: number })
+      },
+      click: {
+        parse: (input) => ClickToolArgsSchema.parse(input),
+        needsPointUia: true,
+        execute: (args) =>
+          bridge.click(args.x as number, args.y as number, {
+            button: args.button as 'left' | 'right' | undefined
+          })
+      },
+      double_click: {
+        parse: (input) => DoubleClickToolArgsSchema.parse(input),
+        needsPointUia: true,
+        execute: (args) => bridge.doubleClick(args.x as number, args.y as number)
+      },
+      type_text: {
+        parse: (input) => TypeTextToolArgsSchema.parse(input),
+        execute: (args) => bridge.typeText(args.text as string)
+      },
+      press_enter: {
+        parse: (input) => PressEnterToolArgsSchema.parse(input ?? {}),
+        execute: () => bridge.pressEnter()
+      },
+      scroll: {
+        parse: (input) => ScrollToolArgsSchema.parse(input),
+        execute: (args) =>
+          bridge.scroll(
+            args.deltaY as number,
+            args.x as number | undefined,
+            args.y as number | undefined
+          )
+      },
+      open_app: {
+        parse: (input) => OpenAppToolArgsSchema.parse(input),
+        execute: (args) => bridge.openApp(args.target as string)
+      },
+      press_hotkey: {
+        parse: (input) => PressHotkeyToolArgsSchema.parse(input),
+        execute: (args) => bridge.pressHotkey(args.shortcut as string)
       }
-      case 'double_click': {
-        const args = DoubleClickToolArgsSchema.parse(rawArgs);
-        parsedArgs = args;
-        uiaElement = await bridge.getElementAt(args.x, args.y);
-        break;
-      }
-      case 'type_text':
-        parsedArgs = TypeTextToolArgsSchema.parse(rawArgs);
-        break;
-      case 'press_enter':
-        parsedArgs = PressEnterToolArgsSchema.parse(rawArgs ?? {});
-        break;
-      case 'scroll':
-        parsedArgs = ScrollToolArgsSchema.parse(rawArgs);
-        break;
-      case 'open_app':
-        parsedArgs = OpenAppToolArgsSchema.parse(rawArgs);
-        break;
-      case 'press_hotkey':
-        parsedArgs = PressHotkeyToolArgsSchema.parse(rawArgs);
-        break;
-      default:
-        return { ok: false, error: `Unsupported ComputerUseMode tool: ${name}` };
+    };
+
+    const handler = actionHandlers[name];
+    if (!handler) {
+      return { ok: false, error: `Unsupported ComputerUseMode tool: ${name}` };
     }
+
+    const parsedArgs = handler.parse(rawArgs);
+    const uiaElement: UiaElementRef | null = handler.needsPointUia
+      ? await bridge.getElementAt(parsedArgs.x as number, parsedArgs.y as number)
+      : null;
 
     const classification = classifyComputerUseAction({
       action: name,
@@ -964,51 +987,7 @@ export class ToolRouter {
     }
 
     try {
-      switch (name) {
-        case 'screenshot':
-          return {
-            ok: true,
-            data: await bridge.screenshot(parsedArgs.displayId as number | undefined)
-          };
-        case 'inspect_ui':
-          return {
-            ok: true,
-            data: await bridge.inspectUi(
-              parsedArgs as { maxDepth?: number; maxElements?: number }
-            )
-          };
-        case 'click':
-          return {
-            ok: true,
-            data: await bridge.click(parsedArgs.x as number, parsedArgs.y as number, {
-              button: parsedArgs.button as 'left' | 'right' | undefined
-            })
-          };
-        case 'double_click':
-          return {
-            ok: true,
-            data: await bridge.doubleClick(parsedArgs.x as number, parsedArgs.y as number)
-          };
-        case 'type_text':
-          return { ok: true, data: await bridge.typeText(parsedArgs.text as string) };
-        case 'press_enter':
-          return { ok: true, data: await bridge.pressEnter() };
-        case 'scroll':
-          return {
-            ok: true,
-            data: await bridge.scroll(
-              parsedArgs.deltaY as number,
-              parsedArgs.x as number | undefined,
-              parsedArgs.y as number | undefined
-            )
-          };
-        case 'open_app':
-          return { ok: true, data: await bridge.openApp(parsedArgs.target as string) };
-        case 'press_hotkey':
-          return { ok: true, data: await bridge.pressHotkey(parsedArgs.shortcut as string) };
-        default:
-          return { ok: false, error: `Unsupported ComputerUseMode tool: ${name}` };
-      }
+      return { ok: true, data: await handler.execute(parsedArgs) };
     } catch (error) {
       const errObj = error as Error & { code?: string; processName?: string };
       if (errObj?.code === 'ELEVATED_WINDOW_BLOCKED') {

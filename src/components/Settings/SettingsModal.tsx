@@ -75,6 +75,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [killSwitch, setKillSwitch] = useState(settings.hotkeys.killSwitch);
   const [voiceInputMode, setVoiceInputMode] = useState(settings.voiceInputMode);
   const [autoOpenOnArtifact, setAutoOpenOnArtifact] = useState(settings.autoOpenOnArtifact);
+  const [sessionRetentionCount, setSessionRetentionCount] = useState(
+    settings.sessionRetentionCount
+  );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -105,7 +108,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           killSwitch
         },
         voiceInputMode,
-        autoOpenOnArtifact
+        autoOpenOnArtifact,
+        sessionRetentionCount: Math.max(
+          1,
+          Math.min(500, Math.round(Number(sessionRetentionCount) || 50))
+        )
       });
       onClose();
     } catch (error) {
@@ -350,6 +357,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 required
               />
             </label>
+            <label className="field">
+              <span className="field-label">Retenção de Sessões (1–500)</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                step={1}
+                className="input"
+                value={sessionRetentionCount}
+                onChange={(e) => setSessionRetentionCount(Number(e.target.value))}
+                required
+              />
+            </label>
           </div>
 
           <label className="checkbox-row">
@@ -371,6 +391,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ) : null}
 
         <div className="modal-footer">
+          <button
+            type="button"
+            className="btn btn-danger"
+            style={{ marginRight: 'auto' }}
+            onClick={() => void window.astrogildo?.app.quit()}
+          >
+            Sair do Astrogildo
+          </button>
           <button type="button" className="btn" onClick={onClose}>
             {activeTab === 'general' ? 'Cancelar' : 'Fechar'}
           </button>

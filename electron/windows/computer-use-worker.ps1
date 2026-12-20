@@ -545,7 +545,7 @@ function Resolve-VirtualKey {
     }
 }
 
-while ($true) {
+:workerLoop while ($true) {
     $line = [Console]::In.ReadLine()
     if ($null -eq $line) {
         break
@@ -698,7 +698,7 @@ while ($true) {
             }
             'shutdown' {
                 Write-JsonResponse -Id $cmdId -Ok $true -Data @{ shuttingDown = $true }
-                break
+                break workerLoop
             }
             default {
                 Write-JsonResponse -Id $cmdId -Ok $false -ErrorMessage "Unknown action: $action"

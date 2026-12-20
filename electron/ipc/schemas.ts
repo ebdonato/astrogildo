@@ -83,6 +83,7 @@ export const IPC_CHANNELS = {
   AUDIO_CONNECT_PORT: 'audio:connect-port',
   STATE_SYNC: 'state:sync',
   AVATAR_STATE: 'avatar:state',
+  AVATAR_RMS: 'avatar:rms',
   ARTIFACT_EVENT: 'artifact:event',
   ARTIFACTS_LIST: 'artifacts:list',
   ARTIFACTS_MENU_SELECT: 'artifacts:menuSelect',
@@ -120,6 +121,8 @@ export const IPC_CHANNELS = {
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
+
+export const AvatarRmsSchema = z.number().finite().min(0).max(1);
 
 export const SettingsUpdateArgsSchema = z.tuple([AppSettingsPatchSchema]);
 
