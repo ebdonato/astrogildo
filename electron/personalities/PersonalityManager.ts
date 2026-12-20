@@ -3,6 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
+  SavePersonalityInputSchema,
+  type SavePersonalityInput
+} from '../ipc/preloadSchemas';
+import {
   BUILTIN_PRESETS,
   BUILTIN_PRESET_MAP,
   PersonalitySchema,
@@ -14,17 +18,10 @@ export {
   BUILTIN_PRESETS,
   PersonalitySchema,
   PersonalitySlugSchema,
-  type Personality
+  SavePersonalityInputSchema,
+  type Personality,
+  type SavePersonalityInput
 };
-
-export const SavePersonalityInputSchema = z
-  .object({
-    slug: PersonalitySlugSchema,
-    content: z.string().min(1).max(32000)
-  })
-  .strict();
-
-export type SavePersonalityInput = z.infer<typeof SavePersonalityInputSchema>;
 
 export const DeletePersonalityResultSchema = z
   .object({

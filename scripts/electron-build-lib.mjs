@@ -20,11 +20,11 @@ export async function buildElectronBundle(rootDir) {
     esbuild.build({
       entryPoints: [path.join(rootDir, 'electron', 'preload.ts')],
       bundle: true,
-      platform: 'node',
+      platform: 'browser',
       format: 'cjs',
-      target: 'node22',
+      target: 'es2022',
       outfile: path.join(rootDir, 'dist-electron', 'preload.cjs'),
-      external: ['electron', 'uiohook-napi'],
+      external: ['electron'],
       sourcemap: true
     })
   ]);

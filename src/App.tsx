@@ -133,21 +133,24 @@ export const App: React.FC = () => {
     let active = true;
     const loadInitialState = async () => {
       if (!window.astrogildo) {
+        if (active) {
+          setLocalError('Bridge IPC do Electron indisponível (preload não inicializado).');
+        }
         return;
       }
-      const clientContext = await collectMicrophoneContext();
-      const [
-        loadedSettings,
-        loadedSecrets,
-        loadedSession,
-        diagReport,
-        loadedPersonalities,
-        loadedNotes,
-        loadedRecords,
-        loadedComputerUse,
-        loadedBoard
-      ] =
-        await Promise.all([
+      try {
+        const clientContext = await collectMicrophoneContext();
+        const [
+          loadedSettings,
+          loadedSecrets,
+          loadedSession,
+          diagReport,
+          loadedPersonalities,
+          loadedNotes,
+          loadedRecords,
+          loadedComputerUse,
+          loadedBoard
+        ] = await Promise.all([
           window.astrogildo.settings.get(),
           window.astrogildo.secrets.status(),
           window.astrogildo.session.getState(),
@@ -158,21 +161,28 @@ export const App: React.FC = () => {
           window.astrogildo.computerUse.getState(),
           window.astrogildo.thumbnails.getBoard()
         ]);
-      if (active) {
-        setSettings(loadedSettings);
-        setSecretsStatus(loadedSecrets);
-        setSessionState(loadedSession);
-        setDiagnostics(diagReport);
-        setPersonalities(loadedPersonalities);
-        setNotes(loadedNotes);
-        setRecords(loadedRecords);
-        setComputerUseState(loadedComputerUse);
-        setThumbnailBoard(loadedBoard);
-        if (loadedSession.session?.id) {
-          const loadedArtifacts = await window.astrogildo.artifacts.list(loadedSession.session.id);
-          if (active) {
-            setArtifacts(loadedArtifacts);
+        if (active) {
+          setSettings(loadedSettings);
+          setSecretsStatus(loadedSecrets);
+          setSessionState(loadedSession);
+          setDiagnostics(diagReport);
+          setPersonalities(loadedPersonalities);
+          setNotes(loadedNotes);
+          setRecords(loadedRecords);
+          setComputerUseState(loadedComputerUse);
+          setThumbnailBoard(loadedBoard);
+          if (loadedSession.session?.id) {
+            const loadedArtifacts = await window.astrogildo.artifacts.list(
+              loadedSession.session.id
+            );
+            if (active) {
+              setArtifacts(loadedArtifacts);
+            }
           }
+        }
+      } catch (error) {
+        if (active) {
+          setLocalError(error instanceof Error ? error.message : String(error));
         }
       }
     };

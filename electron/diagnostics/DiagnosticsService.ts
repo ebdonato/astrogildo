@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  AudioInputDeviceSchema,
+  DiagnosticsClientContextSchema,
+  MicrophonePermissionStatusSchema,
+  type AudioInputDevice,
+  type DiagnosticsClientContext,
+  type MicrophonePermissionStatus
+} from '../ipc/preloadSchemas';
 import { SecretsManager, SecretsStatusSchema } from '../store/SecretsManager';
 import {
   detectUacPrivilege,
@@ -8,30 +16,14 @@ import {
 
 export const MIC_PRIVACY_SETTINGS_URI = 'ms-settings:privacy-microphone';
 
-export const MicrophonePermissionStatusSchema = z.enum([
-  'granted',
-  'denied',
-  'not-determined',
-  'restricted',
-  'unknown'
-]);
-export type MicrophonePermissionStatus = z.infer<typeof MicrophonePermissionStatusSchema>;
-
-export const AudioInputDeviceSchema = z
-  .object({
-    deviceId: z.string(),
-    label: z.string()
-  })
-  .strict();
-export type AudioInputDevice = z.infer<typeof AudioInputDeviceSchema>;
-
-export const DiagnosticsClientContextSchema = z
-  .object({
-    microphonePermission: MicrophonePermissionStatusSchema.optional(),
-    devices: z.array(AudioInputDeviceSchema).optional()
-  })
-  .strict();
-export type DiagnosticsClientContext = z.infer<typeof DiagnosticsClientContextSchema>;
+export {
+  AudioInputDeviceSchema,
+  DiagnosticsClientContextSchema,
+  MicrophonePermissionStatusSchema,
+  type AudioInputDevice,
+  type DiagnosticsClientContext,
+  type MicrophonePermissionStatus
+};
 
 export const MicrophoneDiagnosticSchema = z
   .object({

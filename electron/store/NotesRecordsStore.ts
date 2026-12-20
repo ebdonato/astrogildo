@@ -2,13 +2,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  DataRecordUpsertInputSchema,
+  NoteUpsertInputSchema,
+  RecordEntrySchema,
+  RecordKindSchema,
+  SafeIdSchema,
+  type DataRecordUpsertInput,
+  type NoteUpsertInput,
+  type RecordEntry,
+  type RecordKind
+} from '../ipc/preloadSchemas';
 import { LocalStore } from './LocalStore';
 
-export const SafeIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'ID must contain only alphanumeric characters, underscores, or hyphens');
+export {
+  DataRecordUpsertInputSchema,
+  NoteUpsertInputSchema,
+  RecordEntrySchema,
+  RecordKindSchema,
+  SafeIdSchema,
+  type DataRecordUpsertInput,
+  type NoteUpsertInput,
+  type RecordEntry,
+  type RecordKind
+};
 
 export const NoteSchema = z
   .object({
@@ -19,23 +36,6 @@ export const NoteSchema = z
     updatedAt: z.string().min(1)
   })
   .strict();
-
-export const NoteUpsertInputSchema = z
-  .object({
-    id: SafeIdSchema.optional(),
-    title: z.string().trim().min(1).max(300),
-    content: z.string()
-  })
-  .strict();
-
-export const RecordEntrySchema = z
-  .object({
-    key: z.string().trim().min(1).max(200),
-    value: z.string()
-  })
-  .strict();
-
-export const RecordKindSchema = z.enum(['kv', 'table']);
 
 export const DataRecordSchema = z
   .object({
@@ -50,23 +50,8 @@ export const DataRecordSchema = z
   })
   .strict();
 
-export const DataRecordUpsertInputSchema = z
-  .object({
-    id: SafeIdSchema.optional(),
-    title: z.string().trim().min(1).max(300),
-    kind: RecordKindSchema.default('kv'),
-    entries: z.array(RecordEntrySchema).optional(),
-    columns: z.array(z.string()).optional(),
-    rows: z.array(z.record(z.string(), z.string())).optional()
-  })
-  .strict();
-
 export type Note = z.infer<typeof NoteSchema>;
-export type NoteUpsertInput = z.infer<typeof NoteUpsertInputSchema>;
-export type RecordEntry = z.infer<typeof RecordEntrySchema>;
-export type RecordKind = z.infer<typeof RecordKindSchema>;
 export type DataRecord = z.infer<typeof DataRecordSchema>;
-export type DataRecordUpsertInput = z.input<typeof DataRecordUpsertInputSchema>;
 
 const NOTES_DIR = 'notes';
 const RECORDS_DIR = 'records';
