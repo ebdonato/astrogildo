@@ -17,6 +17,7 @@ import {
 import { HotkeyManager } from './hotkeys/HotkeyManager';
 import { IPC_CHANNELS, registerIpcHandlers } from './ipc/registerIpcHandlers';
 import { PersonalityManager } from './personalities/PersonalityManager';
+import { WebSearchProvider } from './providers/WebSearchProvider';
 import { RealtimeOrchestrator } from './realtime/RealtimeOrchestrator';
 import { buildCspHeader } from './security/csp';
 import { getMainWindowWebPreferences } from './security/windowConfig';
@@ -108,10 +109,16 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  const webSearchProvider = new WebSearchProvider({
+    localStore,
+    secretsManager
+  });
+
   const toolRouter = new ToolRouter({
     artifactStore,
     notesRecordsStore,
-    computerUseBridge
+    computerUseBridge,
+    webSearchProvider
   });
 
   toolRouter.onArtifactEvent((event) => {

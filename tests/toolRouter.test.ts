@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSearchProvider } from '../electron/providers/WebSearchProvider';
 import { ArtifactStore } from '../electron/store/ArtifactStore';
 import { LocalStore } from '../electron/store/LocalStore';
 import { NotesRecordsStore } from '../electron/store/NotesRecordsStore';
+import { SecretsManager } from '../electron/store/SecretsManager';
 import { ToolRouter, type ArtifactEvent } from '../electron/tools/ToolRouter';
 
 const tempDirs: string[] = [];
@@ -241,5 +243,76 @@ describe('ToolRouter', () => {
     expect((await router.executeTool({ name: 'scroll', arguments: { deltaY: -120 } })).ok).toBe(true);
 
     await bridge.dispose();
+  });
+
+  it('exposes web_search tool definition and routes execution to WebSearchProvider', async () => {
+    const dir = await createTempDataDir();
+    await fs.writeFile(path.join(dir, '.env.local'), 'EXA_API_KEY=exa-key\n', 'utf8');
+
+    const localStore = new LocalStore(dir);
+    const secretsManager = new SecretsManager(path.join(dir, '.env.local'));
+    await secretsManager.reload();
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [{ title: 'Astrogildo Docs', url: 'https://example.com', text: 'Local assistant' }]
+        }),
+        { status: 200 }
+      )
+    );
+
+    const webSearchProvider = new WebSearchProvider({
+      localStore,
+      secretsManager,
+      fetchFn: fetchMock as unknown as typeof fetch
+    });
+
+    const router = new ToolRouter({
+      artifactStore: new ArtifactStore(localStore),
+      notesRecordsStore: new NotesRecordsStore(localStore),
+      webSearchProvider
+    });
+
+    const webSearchDef = router.getToolDefinitions().find((def) => def.name === 'web_search');
+    expect(webSearchDef).toBeDefined();
+    expect(webSearchDef?.parameters).toMatchObject({
+      type: 'object',
+      required: ['query']
+    });
+
+    // Disabled by default -> graceful structured response
+    const disabledRes = await router.executeTool({
+      name: 'web_search',
+      arguments: { query: 'astrogildo', maxResults: 2 }
+    });
+    expect(disabledRes.ok).toBe(false);
+    expect(disabledRes.error).toMatch(/Configura/i);
+    expect(disabledRes.data).toMatchObject({
+      ok: false,
+      status: 'disabled',
+      provider: 'disabled',
+      results: []
+    });
+
+    // Enable Exa at runtime without recreating router or session
+    await localStore.updateSettings({ providers: { search: 'exa' } });
+    const okRes = await router.executeTool({
+      name: 'web_search',
+      arguments: { query: 'astrogildo', maxResults: 2 }
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.data).toMatchObject({
+      ok: true,
+      status: 'ok',
+      provider: 'exa',
+      results: [
+        {
+          title: 'Astrogildo Docs',
+          url: 'https://example.com',
+          snippet: 'Local assistant'
+        }
+      ]
+    });
   });
 });
