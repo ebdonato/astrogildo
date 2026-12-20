@@ -3,6 +3,7 @@ import {
   AppSettingsPatchSchema,
   ArtifactsListArgsSchema,
   ArtifactsMenuSelectArgsSchema,
+  ComputerUseSetEnabledArgsSchema,
   DeleteByIdArgsSchema,
   DiagnosticsClientContextSchema,
   IPC_CHANNELS,
@@ -18,6 +19,8 @@ import {
   type Artifact,
   type ArtifactEvent,
   type AvatarState,
+  type ComputerUseState,
+  type ComputerUseWorkerDiagnostic,
   type DeletePersonalityResult,
   type DataRecord,
   type DataRecordUpsertInput,
@@ -84,6 +87,12 @@ export interface AstrogildoApi {
     list: () => Promise<DataRecord[]>;
     upsert: (input: DataRecordUpsertInput) => Promise<DataRecord>;
     delete: (id: string) => Promise<{ deleted: boolean; id: string }>;
+  };
+  computerUse: {
+    getState: () => Promise<ComputerUseState>;
+    setEnabled: (enabled: boolean) => Promise<ComputerUseState>;
+    testWorker: () => Promise<ComputerUseWorkerDiagnostic>;
+    onStateChange: (listener: (state: ComputerUseState) => void) => () => void;
   };
 }
 
@@ -195,6 +204,21 @@ const api: AstrogildoApi = {
     delete: (id: string) => {
       const [payload] = DeleteByIdArgsSchema.parse([{ id }]);
       return ipcRenderer.invoke(IPC_CHANNELS.RECORDS_DELETE, payload);
+    }
+  },
+  computerUse: {
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_GET_STATE),
+    setEnabled: (enabled: boolean) => {
+      const [payload] = ComputerUseSetEnabledArgsSchema.parse([{ enabled }]);
+      return ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_SET_ENABLED, payload);
+    },
+    testWorker: () => ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_USE_TEST_WORKER),
+    onStateChange: (listener) => {
+      const handler = (_event: unknown, state: ComputerUseState) => listener(state);
+      ipcRenderer.on(IPC_CHANNELS.COMPUTER_USE_STATE, handler);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.COMPUTER_USE_STATE, handler);
+      };
     }
   }
 };

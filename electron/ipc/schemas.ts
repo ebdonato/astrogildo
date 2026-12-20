@@ -1,12 +1,18 @@
 import { z } from 'zod';
 import {
+  ComputerUseWorkerDiagnosticSchema,
   DiagnosticsClientContextSchema,
   EnvironmentDiagnosticReportSchema,
   OpenMicSettingsResultSchema,
+  type ComputerUseWorkerDiagnostic,
   type DiagnosticsClientContext,
   type EnvironmentDiagnosticReport,
   type OpenMicSettingsResult
 } from '../diagnostics/DiagnosticsService';
+import {
+  ComputerUseStateSchema,
+  type ComputerUseState
+} from '../windows/ComputerUseBridge';
 import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
@@ -74,7 +80,11 @@ export const IPC_CHANNELS = {
   DIAGNOSTICS_OPEN_MIC_SETTINGS: 'diagnostics:openMicSettings',
   PERSONALITIES_LIST: 'personalities:list',
   PERSONALITIES_SAVE: 'personalities:save',
-  PERSONALITIES_DELETE: 'personalities:delete'
+  PERSONALITIES_DELETE: 'personalities:delete',
+  COMPUTER_USE_GET_STATE: 'computerUse:getState',
+  COMPUTER_USE_SET_ENABLED: 'computerUse:setEnabled',
+  COMPUTER_USE_TEST_WORKER: 'computerUse:testWorker',
+  COMPUTER_USE_STATE: 'computerUse:state'
 } as const;
 
 export const NoArgsSchema = z.tuple([]);
@@ -152,6 +162,15 @@ export const DeleteResultSchema = z
 
 export const RecordsListResponseSchema = z.array(DataRecordSchema);
 export const RecordsUpsertArgsSchema = z.tuple([DataRecordUpsertInputSchema]);
+
+export const ComputerUseSetEnabledArgsSchema = z.tuple([
+  z
+    .object({
+      enabled: z.boolean()
+    })
+    .strict()
+]);
+
 export {
   AppSettingsSchema,
   AppSettingsPatchSchema,
@@ -162,6 +181,8 @@ export {
   DiagnosticsClientContextSchema,
   EnvironmentDiagnosticReportSchema,
   OpenMicSettingsResultSchema,
+  ComputerUseWorkerDiagnosticSchema,
+  ComputerUseStateSchema,
   PersonalitySchema,
   SavePersonalityInputSchema,
   DeletePersonalityResultSchema,
@@ -179,6 +200,8 @@ export type {
   DiagnosticsClientContext,
   EnvironmentDiagnosticReport,
   OpenMicSettingsResult,
+  ComputerUseWorkerDiagnostic,
+  ComputerUseState,
   Personality,
   SavePersonalityInput,
   DeletePersonalityResult,

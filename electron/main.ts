@@ -26,10 +26,13 @@ import { NotesRecordsStore } from './store/NotesRecordsStore';
 import { SecretsManager } from './store/SecretsManager';
 import { SessionStore } from './store/SessionStore';
 import { ToolRouter } from './tools/ToolRouter';
+import { ComputerUseBridge } from './windows/ComputerUseBridge';
+import { captureDisplayForComputerUse } from './windows/screenCapture';
 
 let mainWindow: BrowserWindow | null = null;
 let orchestrator: RealtimeOrchestrator | null = null;
 let hotkeyManager: HotkeyManager | null = null;
+let computerUseBridge: ComputerUseBridge | null = null;
 
 function resolveAppDataDir(): string {
   return app.isPackaged
@@ -96,9 +99,19 @@ async function bootstrap(): Promise<void> {
   await secretsManager.reload();
   const initialSettings = await localStore.getSettings();
 
+  computerUseBridge = new ComputerUseBridge({
+    captureScreen: captureDisplayForComputerUse
+  });
+  computerUseBridge.onStateChange((state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.COMPUTER_USE_STATE, state);
+    }
+  });
+
   const toolRouter = new ToolRouter({
     artifactStore,
-    notesRecordsStore
+    notesRecordsStore,
+    computerUseBridge
   });
 
   toolRouter.onArtifactEvent((event) => {
@@ -157,6 +170,12 @@ async function bootstrap(): Promise<void> {
         engine: 'uninitialized',
         message: 'Aguardando inicialização do HotkeyManager (push_to_talk / toggle).'
       },
+    testComputerUseWorker: () =>
+      computerUseBridge?.testWorker() ??
+      Promise.resolve({
+        status: 'pending',
+        message: 'Worker do ComputerUseMode indisponível.'
+      }),
     getMicAccessStatus: (): MicrophonePermissionStatus => {
       try {
         const status = systemPreferences.getMediaAccessStatus('microphone');
@@ -190,6 +209,7 @@ async function bootstrap(): Promise<void> {
     orchestrator,
     artifactStore,
     notesRecordsStore,
+    computerUseBridge,
     onSettingsUpdated: async (updated) => {
       hotkeyManager?.updateHotkeys(updated.hotkeys);
       if (orchestrator && orchestrator.getState().voiceInputMode !== updated.voiceInputMode) {
@@ -216,6 +236,7 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   hotkeyManager?.stop();
+  void computerUseBridge?.dispose();
 });
 
 app.on('window-all-closed', () => {

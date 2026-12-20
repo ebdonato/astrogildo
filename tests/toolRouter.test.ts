@@ -162,4 +162,84 @@ describe('ToolRouter', () => {
 
     expect(states).toEqual([true, false, true, false]);
   });
+
+  it('routes Level 1 ComputerUseMode tools when enabled and blocks them when disabled', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { PassThrough } = await import('node:stream');
+    const { ComputerUseBridge } = await import('../electron/windows/ComputerUseBridge');
+
+    const dir = await createTempDataDir();
+    const localStore = new LocalStore(dir);
+
+    const bridge = new ComputerUseBridge({
+      captureScreen: async () => ({
+        imageBase64: 'ZmFrZQ==',
+        mimeType: 'image/png',
+        metadata: {
+          displayId: 1,
+          bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+          scaleFactor: 1,
+          imageWidth: 1280,
+          imageHeight: 720,
+          physicalBounds: { x: 0, y: 0, width: 1920, height: 1080 }
+        },
+        virtualScreen: { x: 0, y: 0, width: 1920, height: 1080 }
+      }),
+      spawnWorker: () => {
+        const proc = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => {
+            proc.emit('exit', 0, null);
+            return true;
+          }
+        });
+        proc.stdin.on('data', (chunk: Buffer) => {
+          const line = chunk.toString('utf8').trim();
+          if (!line) return;
+          const cmd = JSON.parse(line) as { id: string; action: string; params?: unknown };
+          proc.stdout.write(
+            `${JSON.stringify({ id: cmd.id, ok: true, data: { action: cmd.action, params: cmd.params } })}\n`
+          );
+        });
+        return proc;
+      }
+    });
+
+    const router = new ToolRouter({
+      artifactStore: new ArtifactStore(localStore),
+      notesRecordsStore: new NotesRecordsStore(localStore),
+      computerUseBridge: bridge
+    });
+
+    const toolNames = router.getToolDefinitions().map((t) => t.name);
+    expect(toolNames).toEqual(
+      expect.arrayContaining([
+        'screenshot',
+        'inspect_ui',
+        'click',
+        'double_click',
+        'type_text',
+        'press_enter',
+        'scroll'
+      ])
+    );
+
+    const blocked = await router.executeTool({ name: 'type_text', arguments: { text: 'oi' } });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toMatch(/ComputerUseMode/i);
+
+    await bridge.setEnabled(true);
+
+    expect((await router.executeTool({ name: 'screenshot', arguments: {} })).ok).toBe(true);
+    expect((await router.executeTool({ name: 'inspect_ui', arguments: { maxDepth: 2 } })).ok).toBe(true);
+    expect((await router.executeTool({ name: 'click', arguments: { x: 640, y: 360 } })).ok).toBe(true);
+    expect((await router.executeTool({ name: 'double_click', arguments: { x: 100, y: 200 } })).ok).toBe(true);
+    expect((await router.executeTool({ name: 'type_text', arguments: { text: 'ola' } })).ok).toBe(true);
+    expect((await router.executeTool({ name: 'press_enter', arguments: {} })).ok).toBe(true);
+    expect((await router.executeTool({ name: 'scroll', arguments: { deltaY: -120 } })).ok).toBe(true);
+
+    await bridge.dispose();
+  });
 });

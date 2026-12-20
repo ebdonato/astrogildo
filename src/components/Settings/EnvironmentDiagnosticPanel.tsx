@@ -7,6 +7,7 @@ export interface EnvironmentDiagnosticPanelProps {
   secretsStatus: SecretsStatus;
   loading: boolean;
   onRunDiagnostics: () => Promise<void>;
+  onTestWorker?: () => Promise<void>;
   onOpenMicSettings: () => Promise<void>;
   onReloadSecrets: () => Promise<void>;
 }
@@ -35,6 +36,7 @@ export const EnvironmentDiagnosticPanel: React.FC<EnvironmentDiagnosticPanelProp
   secretsStatus,
   loading,
   onRunDiagnostics,
+  onTestWorker,
   onOpenMicSettings,
   onReloadSecrets
 }) => {
@@ -146,7 +148,7 @@ export const EnvironmentDiagnosticPanel: React.FC<EnvironmentDiagnosticPanelProp
           <button
             type="button"
             className="btn"
-            onClick={() => void onRunDiagnostics()}
+            onClick={() => void (onTestWorker ? onTestWorker() : onRunDiagnostics())}
             disabled={loading}
           >
             Testar Worker

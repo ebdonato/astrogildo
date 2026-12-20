@@ -332,4 +332,72 @@ describe('IPC Zod validation & handlers', () => {
     const list = await ipcMain.invoke(IPC_CHANNELS.ARTIFACTS_LIST, { sessionId: 'sess-1' });
     expect(list).toEqual([]);
   });
+
+  it('validates computerUse:getState, computerUse:setEnabled, and computerUse:testWorker with Zod', async () => {
+    const { ComputerUseBridge } = await import('../electron/windows/ComputerUseBridge');
+    const { EventEmitter } = await import('node:events');
+    const { PassThrough } = await import('node:stream');
+
+    const bridge = new ComputerUseBridge({
+      spawnWorker: () => {
+        const proc = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => {
+            proc.emit('exit', 0, null);
+            return true;
+          }
+        });
+        proc.stdin.on('data', (chunk: Buffer) => {
+          const line = chunk.toString('utf8').trim();
+          if (!line) return;
+          const cmd = JSON.parse(line) as { id: string; action: string };
+          proc.stdout.write(
+            `${JSON.stringify({ id: cmd.id, ok: true, data: { uiaAvailable: true, pid: 99 } })}\n`
+          );
+        });
+        return proc;
+      }
+    });
+
+    const localIpc = new FakeIpcMain();
+    registerIpcHandlers({
+      ipcMain: localIpc,
+      localStore,
+      secretsManager,
+      diagnosticsService,
+      computerUseBridge: bridge
+    });
+
+    expect(await localIpc.invoke('computerUse:getState')).toEqual({
+      enabled: false,
+      workerRunning: false,
+      lastError: null
+    });
+
+    await expect(
+      localIpc.invoke('computerUse:setEnabled', { enabled: 'yes' })
+    ).rejects.toThrow();
+
+    await expect(
+      localIpc.invoke('computerUse:setEnabled', { enabled: true, extra: 1 })
+    ).rejects.toThrow();
+
+    const enabledState = await localIpc.invoke('computerUse:setEnabled', { enabled: true });
+    expect(enabledState).toEqual({
+      enabled: true,
+      workerRunning: true,
+      lastError: null
+    });
+
+    const workerDiag = await localIpc.invoke('computerUse:testWorker');
+    expect(workerDiag).toMatchObject({ status: 'ready' });
+
+    await expect(
+      localIpc.invoke('computerUse:testWorker', { unexpected: true })
+    ).rejects.toThrow();
+
+    await bridge.dispose();
+  });
 });
